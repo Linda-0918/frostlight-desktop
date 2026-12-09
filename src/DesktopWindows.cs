@@ -6,6 +6,20 @@ using System.Text;
 
 namespace Frostlight
 {
+    internal struct WindowLedge
+    {
+        internal readonly IntPtr Window;
+        internal readonly Rectangle Edge;
+        internal readonly Rectangle WindowBounds;
+
+        internal WindowLedge(IntPtr window, Rectangle edge, Rectangle windowBounds)
+        {
+            Window = window;
+            Edge = edge;
+            WindowBounds = windowBounds;
+        }
+    }
+
     internal static class DesktopWindows
     {
         private const int WindowStyle = -16;
@@ -23,33 +37,60 @@ namespace Frostlight
 
         internal static List<Rectangle> GetLedges(Rectangle screenBounds, int processId)
         {
+            var geometry = GetWindowLedges(screenBounds, processId, null);
+            var ledges = new List<Rectangle>(geometry.Count);
+            foreach (WindowLedge ledge in geometry)
+                ledges.Add(ledge.Edge);
+            return ledges;
+        }
+
+        internal static List<WindowLedge> GetWindowLedges(Rectangle screenBounds, int processId,
+            List<Rectangle> occlusions)
+        {
+            var geometry = new List<WindowLedge>();
             var ledges = new List<Rectangle>();
             var higherWindows = new List<Rectangle>();
             var className = new StringBuilder(128);
             IntPtr shellWindow = GetShellWindow();
+            if (occlusions != null)
+                occlusions.Clear();
 
             EnumWindows(delegate(IntPtr window, IntPtr unused)
             {
                 Rectangle bounds;
-                if (!TryGetApplicationBounds(window, shellWindow, processId, className, out bounds))
+                uint ownerProcess;
+                if (!TryGetApplicationBounds(window, shellWindow, className, out bounds, out ownerProcess))
                     return true;
 
                 Rectangle clipped = Rectangle.Intersect(screenBounds, bounds);
                 if (clipped.Width <= 0 || clipped.Height <= 0)
                     return true;
+                if (occlusions != null)
+                {
+                    Rectangle localClip = clipped;
+                    localClip.Offset(-screenBounds.Left, -screenBounds.Top);
+                    occlusions.Add(localClip);
+                }
+                if (ownerProcess == unchecked((uint)processId))
+                    return true;
 
                 // A window extending above a monitor has no visible top edge on it.
                 if (bounds.Top >= screenBounds.Top && bounds.Height >= MinimumWindowHeight)
                 {
-                    int firstSpan = ledges.Count;
+                    ledges.Clear();
                     ledges.Add(new Rectangle(clipped.Left, bounds.Top, clipped.Width, 1));
                     foreach (Rectangle higherWindow in higherWindows)
-                        SubtractCoveredSpans(ledges, firstSpan, higherWindow);
+                        SubtractCoveredSpans(ledges, higherWindow);
 
-                    for (int i = ledges.Count - 1; i >= firstSpan; i--)
+                    Rectangle localBounds = bounds;
+                    localBounds.Offset(-screenBounds.Left, -screenBounds.Top);
+                    foreach (Rectangle ledge in ledges)
                     {
-                        if (ledges[i].Width < MinimumLedgeWidth)
-                            ledges.RemoveAt(i);
+                        if (ledge.Width < MinimumLedgeWidth)
+                            continue;
+                        Rectangle localEdge = ledge;
+                        localEdge.Offset(-screenBounds.Left, -screenBounds.Top);
+                        geometry.Add(new WindowLedge(window, localEdge, localBounds));
                     }
                 }
 
@@ -57,13 +98,12 @@ namespace Frostlight
                 return true;
             }, IntPtr.Zero);
 
-            for (int i = 0; i < ledges.Count; i++)
-            {
-                Rectangle local = ledges[i];
-                local.Offset(-screenBounds.Left, -screenBounds.Top);
-                ledges[i] = local;
-            }
-            return ledges;
+            return geometry;
+        }
+
+        internal static bool IsHiddenOrMinimized(IntPtr window)
+        {
+            return !IsWindowVisible(window) || IsIconic(window);
         }
 
         internal static bool IsFullscreen(Rectangle screenBounds, int processId)
@@ -76,7 +116,9 @@ namespace Frostlight
             EnumWindows(delegate(IntPtr window, IntPtr unused)
             {
                 Rectangle bounds;
-                if (!TryGetApplicationBounds(window, shellWindow, processId, className, out bounds))
+                uint ownerProcess;
+                if (!TryGetApplicationBounds(window, shellWindow, className, out bounds, out ownerProcess)
+                    || ownerProcess == unchecked((uint)processId))
                     return true;
 
                 Rectangle overlap = Rectangle.Intersect(screenBounds, bounds);
@@ -87,11 +129,12 @@ namespace Frostlight
                     && bounds.Top <= screenBounds.Top + FullscreenTolerance
                     && bounds.Right >= screenBounds.Right - FullscreenTolerance
                     && bounds.Bottom >= screenBounds.Bottom - FullscreenTolerance;
-                if (fullscreen && IsZoomed(window))
+                if (fullscreen)
                 {
-                    // A decorated maximized window can fill a monitor with an auto-hidden taskbar.
+                    // A snapped or custom-maximized app can fill the monitor without reporting IsZoomed.
                     int style = GetWindowLongW(window, WindowStyle);
-                    fullscreen = (style & Caption) != Caption && (style & ThickFrame) == 0;
+                    fullscreen = (style & Caption) != Caption
+                        && ((style & ThickFrame) == 0 || !IsZoomed(window));
                 }
 
                 return false;
@@ -99,9 +142,9 @@ namespace Frostlight
             return fullscreen;
         }
 
-        private static void SubtractCoveredSpans(List<Rectangle> spans, int firstSpan, Rectangle cover)
+        private static void SubtractCoveredSpans(List<Rectangle> spans, Rectangle cover)
         {
-            for (int i = spans.Count - 1; i >= firstSpan; i--)
+            for (int i = spans.Count - 1; i >= 0; i--)
             {
                 Rectangle span = spans[i];
                 if (span.Y < cover.Top || span.Y >= cover.Bottom
@@ -128,15 +171,15 @@ namespace Frostlight
             }
         }
 
-        private static bool TryGetApplicationBounds(IntPtr window, IntPtr shellWindow, int processId,
-            StringBuilder className, out Rectangle bounds)
+        private static bool TryGetApplicationBounds(IntPtr window, IntPtr shellWindow, StringBuilder className,
+            out Rectangle bounds, out uint ownerProcess)
         {
             bounds = Rectangle.Empty;
+            ownerProcess = 0;
             if (window == IntPtr.Zero || window == shellWindow || !IsWindowVisible(window) || IsIconic(window))
                 return false;
 
-            uint ownerProcess;
-            if (GetWindowThreadProcessId(window, out ownerProcess) == 0 || ownerProcess == unchecked((uint)processId))
+            if (GetWindowThreadProcessId(window, out ownerProcess) == 0)
                 return false;
 
             int style = GetWindowLongW(window, ExtendedWindowStyle);

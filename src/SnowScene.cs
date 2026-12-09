@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
@@ -9,8 +10,12 @@ namespace Frostlight
     internal sealed class SnowScene : IDisposable
     {
         private const float MaximumDensityArea = 3840f * 2160f;
+        internal readonly FestiveScene Festive = new FestiveScene();
+        private readonly HolidayVisitors visitors = new HolidayVisitors();
+        private const int MaximumSnowChunks = 220;
         private readonly Random random = new Random(Guid.NewGuid().GetHashCode());
         private readonly List<Flake> flakes = new List<Flake>();
+        private readonly List<SnowChunk> snowChunks = new List<SnowChunk>();
         private readonly Dictionary<Rectangle, Snowbank> banks = new Dictionary<Rectangle, Snowbank>();
         private readonly List<Snowbank> activeBanks = new List<Snowbank>();
         private readonly List<Rectangle> emptyBanks = new List<Rectangle>();
@@ -21,8 +26,8 @@ namespace Frostlight
         private readonly Bitmap crystal = CreateCrystal();
         private readonly Bitmap tree = CreateTree();
         private readonly Bitmap snowman = CreateSnowman();
-        private readonly Bitmap redGift = CreateGift(Color.FromArgb(198, 69, 75), Color.FromArgb(255, 210, 124));
-        private readonly Bitmap blueGift = CreateGift(Color.FromArgb(75, 133, 155), Color.FromArgb(251, 229, 163));
+        private readonly Bitmap redGift = CreateGift(Color.FromArgb(232, 53, 86), Color.FromArgb(255, 210, 84));
+        private readonly Bitmap blueGift = CreateGift(Color.FromArgb(56, 134, 234), Color.FromArgb(255, 239, 181));
         private Size lastSize;
         private Point lastCursor = new Point(-1, -1);
         private Rectangle taskbarWorkArea;
@@ -30,6 +35,8 @@ namespace Frostlight
         private Matrix taskbarFrostTransform;
         private float frostDeposits;
         private float time;
+        private Dictionary<IntPtr, WindowTrack> windows = new Dictionary<IntPtr, WindowTrack>();
+        private long windowSample;
 
         private sealed class Flake
         {
@@ -41,6 +48,30 @@ namespace Frostlight
             public float Push;
             public float Lift;
             public bool Crystal;
+        }
+
+        private sealed class WindowTrack
+        {
+            internal readonly Rectangle Bounds;
+            internal readonly List<Rectangle> Edges = new List<Rectangle>();
+
+            internal WindowTrack(Rectangle bounds)
+            {
+                Bounds = bounds;
+            }
+        }
+
+        private sealed class MovingBank
+        {
+            internal Snowbank Bank;
+            internal WindowTrack Destination;
+            internal int OffsetX;
+        }
+
+        private struct SnowChunk
+        {
+            internal float X, Y, VelocityX, VelocityY, Radius, Age;
+            internal int SourceTop;
         }
 
         private sealed class Snowbank
@@ -78,6 +109,50 @@ namespace Frostlight
                     heights[cell + 1] = Math.Min(limit, heights[cell + 1] + 0.38f * scale);
             }
 
+            public void TransferTo(Snowbank destination, int offsetX, float scale)
+            {
+                for (int i = 0; i < heights.Length; i++)
+                {
+                    float x = CellCenter(i) + offsetX;
+                    if (heights[i] <= 0.18f || x < destination.Edge.Left || x >= destination.Edge.Right)
+                        continue;
+                    int cell = Math.Min(destination.heights.Length - 1, (int)((x - destination.Edge.Left)
+                        / destination.cellWidth));
+                    destination.heights[cell] = Math.Min(8.5f * scale, destination.heights[cell] + heights[i]);
+                    destination.Peak = Math.Max(destination.Peak, destination.heights[cell]);
+                }
+            }
+
+            public void Shed(Action<float, float> emit)
+            {
+                // Combine nearby occupied cells so a long ledge emits clumps, not one particle per cell.
+                int group = Math.Max(1, (heights.Length + 21) / 22);
+                for (int start = 0; start < heights.Length; start += group)
+                {
+                    int peakCell = start;
+                    for (int i = start + 1; i < Math.Min(start + group, heights.Length); i++)
+                    {
+                        if (heights[i] > heights[peakCell])
+                            peakCell = i;
+                    }
+                    if (heights[peakCell] >= 0.65f)
+                        emit(CellCenter(peakCell), heights[peakCell]);
+                }
+            }
+
+            public void ClearRange(float start, float end)
+            {
+                int first = Math.Max(0, (int)Math.Floor(Math.Min(start, end) / cellWidth));
+                int last = Math.Min(heights.Length, (int)Math.Ceiling(Math.Max(start, end) / cellWidth));
+                if (last > first)
+                    Array.Clear(heights, first, last - first);
+            }
+
+            private float CellCenter(int cell)
+            {
+                return Edge.Left + (cell + 0.5f) * cellWidth;
+            }
+
             public void Melt(float delta, float scale)
             {
                 float rate = (Active ? 0.03f : 13f) * scale * delta;
@@ -109,8 +184,109 @@ namespace Frostlight
             }
         }
 
+        internal void UpdateWindows(IList<WindowLedge> ledges)
+        {
+            var nextWindows = new Dictionary<IntPtr, WindowTrack>();
+            Rectangle ground = GetDesktopEdge(lastSize, taskbarWorkArea);
+            foreach (WindowLedge ledge in ledges)
+            {
+                // Track the same exposed window ledges that RefreshEdges uses for accumulation.
+                if (ledge.Edge.Top < 3 || (!lastSize.IsEmpty && ledge.Edge.Top >= ground.Top))
+                    continue;
+                WindowTrack current;
+                if (!nextWindows.TryGetValue(ledge.Window, out current))
+                {
+                    current = new WindowTrack(ledge.WindowBounds);
+                    nextWindows.Add(ledge.Window, current);
+                }
+                current.Edges.Add(ledge.Edge);
+            }
+
+            long now = Stopwatch.GetTimestamp();
+            float elapsed = Math.Max(0.06f, Math.Min(0.30f, (float)(now - windowSample) / Stopwatch.Frequency));
+            windowSample = now;
+            float scale = Math.Max(0.82f, Math.Min(1.7f, lastSize.Height / 1000f));
+            var movingBanks = new List<MovingBank>();
+            foreach (KeyValuePair<IntPtr, WindowTrack> previous in windows)
+            {
+                WindowTrack current;
+                bool tracked = nextWindows.TryGetValue(previous.Key, out current);
+                WindowTrack old = previous.Value;
+                if (tracked && current.Bounds == old.Bounds && SameEdges(current.Edges, old.Edges))
+                    continue;
+
+                int x = tracked ? current.Bounds.X - old.Bounds.X : 0;
+                int y = tracked ? current.Bounds.Y - old.Bounds.Y : 0;
+                bool dislodged = tracked ? (Math.Abs(x) + Math.Abs(y)) / elapsed >= 430f * scale
+                    : DesktopWindows.IsHiddenOrMinimized(previous.Key);
+                foreach (Rectangle edge in old.Edges)
+                {
+                    Snowbank bank;
+                    if (edge == ground || !banks.TryGetValue(edge, out bank))
+                        continue;
+                    banks.Remove(edge);
+                    if (dislodged)
+                        ShedBank(bank, x, y, scale);
+                    else if (tracked)
+                        movingBanks.Add(new MovingBank { Bank = bank, Destination = current, OffsetX = x });
+                }
+            }
+
+            // Remove all old locations before merging so simultaneous moves cannot erase a new bank.
+            foreach (MovingBank moved in movingBanks)
+            {
+                foreach (Rectangle destination in moved.Destination.Edges)
+                {
+                    if (moved.Bank.Edge.Right + moved.OffsetX <= destination.Left
+                        || moved.Bank.Edge.Left + moved.OffsetX >= destination.Right)
+                        continue;
+                    Snowbank receiving;
+                    if (!banks.TryGetValue(destination, out receiving))
+                    {
+                        receiving = new Snowbank(destination);
+                        banks.Add(destination, receiving);
+                    }
+                    moved.Bank.TransferTo(receiving, moved.OffsetX, scale);
+                }
+            }
+            windows = nextWindows;
+        }
+
+        private static bool SameEdges(List<Rectangle> current, List<Rectangle> old)
+        {
+            if (current.Count != old.Count)
+                return false;
+            for (int i = 0; i < current.Count; i++)
+            {
+                if (current[i] != old[i])
+                    return false;
+            }
+            return true;
+        }
+
+        private void ShedBank(Snowbank bank, int offsetX, int offsetY, float scale)
+        {
+            float slideX = Math.Max(-35f * scale, Math.Min(35f * scale, offsetX * 0.23f));
+            float slideY = Math.Max(-18f * scale, Math.Min(12f * scale, offsetY * 0.24f));
+            float push = Math.Max(-108f, Math.Min(108f, offsetX * 0.85f));
+            bank.Shed(delegate(float x, float depth)
+            {
+                if (snowChunks.Count >= MaximumSnowChunks)
+                    return;
+                snowChunks.Add(new SnowChunk {
+                    X = x + slideX,
+                    Y = bank.Edge.Top + slideY - depth * 0.7f,
+                    VelocityX = push + (Next() - 0.5f) * 44f * scale,
+                    VelocityY = -(8f + Next() * 31f) * scale,
+                    Radius = (2.8f + Next() * 1.9f) * scale + depth * 0.46f,
+                    SourceTop = bank.Edge.Top
+                });
+            });
+        }
+
         public void Render(Graphics graphics, Size size, IList<Rectangle> ledges, Rectangle workArea,
-            Point cursor, float elapsedSeconds, int density, bool decorations)
+            Point cursor, float elapsedSeconds, int density, bool decorations,
+            FestiveOptions options = null, DateTime localTime = default(DateTime))
         {
             if (size.Width < 2 || size.Height < 2)
                 return;
@@ -121,6 +297,7 @@ namespace Frostlight
                 lastSize = size;
                 flakes.Clear();
                 banks.Clear();
+                snowChunks.Clear();
             }
 
             float delta = Math.Max(0, Math.Min(0.07f, elapsedSeconds));
@@ -131,19 +308,45 @@ namespace Frostlight
                 RefreshTaskbarFrost(size, usableArea, scale);
 
             Rectangle desktopEdge = GetDesktopEdge(size, workArea);
+            float villageScale = Math.Min(scale, Math.Max(0.42f, (desktopEdge.Width - 24f) / 600f));
+            Rectangle leftVillage, rightVillage;
+            PlaceVillage(desktopEdge, villageScale, out leftVillage, out rightVillage);
             RefreshEdges(size, ledges, desktopEdge);
             SetFlakeCount(size, density, resized);
             AdvanceFlakes(size, desktopEdge, cursor, delta, scale);
+            AdvanceSnowChunks(size, desktopEdge, delta, scale);
 
             GraphicsState clip = taskbarFrost == null ? null : graphics.Save();
             try
             {
                 if (clip != null)
                     graphics.SetClip(taskbarWorkArea, CombineMode.Intersect);
+                if (decorations || (options != null && options.Characters))
+                {
+                    DrawVillageBase(graphics, leftVillage, villageScale);
+                    DrawVillageBase(graphics, rightVillage, villageScale);
+                }
+                if (options != null)
+                {
+                    Snowbank plowBank = taskbarFrost;
+                    if (plowBank == null)
+                        banks.TryGetValue(desktopEdge, out plowBank);
+                    Action<float, float> clearSnow = plowBank == null ? null : (Action<float, float>)plowBank.ClearRange;
+                    Festive.Render(graphics, size, desktopEdge, usableArea, cursor, delta, scale, decorations,
+                        options.Lights, options.Pet, options.Surprises, options.AutoPlow,
+                        plowBank == null ? 0f : plowBank.Peak, clearSnow, localTime, options.WarmLights, ledges,
+                        leftVillage, villageScale);
+                    if (options.Characters)
+                        visitors.Render(graphics, desktopEdge, cursor, villageScale, delta,
+                            leftVillage.Left + leftVillage.Width * 0.77f,
+                            rightVillage.Left + rightVillage.Width * 0.26f);
+                }
                 DrawBanks(graphics, delta, scale);
                 if (decorations)
-                    DrawVillage(graphics, desktopEdge, scale);
+                    DrawVillage(graphics, leftVillage, rightVillage, villageScale,
+                        options == null ? 0f : Festive.TreeBend);
                 DrawFlakes(graphics, scale);
+                DrawSnowChunks(graphics);
                 if (taskbarFrost != null)
                     DrawTaskbarFrost(graphics, delta, scale, density);
             }
@@ -213,6 +416,15 @@ namespace Frostlight
             if (right <= left || top <= 0)
                 return new Rectangle(0, screen.Height - 2, screen.Width, 1);
             return new Rectangle(left, Math.Min(top, screen.Height - 2), right - left, 1);
+        }
+
+        private static void PlaceVillage(Rectangle edge, float scale, out Rectangle left, out Rectangle right)
+        {
+            int width = Math.Min(edge.Width / 2, (int)Math.Round(260 * scale));
+            int inset = Math.Min(Math.Max(0, (edge.Width - 2 * width) / 3),
+                (int)Math.Round(Math.Min(edge.Width * 0.095f, 96 * scale)));
+            left = new Rectangle(edge.Left + inset, edge.Top, width, edge.Height);
+            right = new Rectangle(edge.Right - inset - width, edge.Top, width, edge.Height);
         }
 
         private void RefreshEdges(Size size, IList<Rectangle> ledges, Rectangle desktopEdge)
@@ -301,24 +513,9 @@ namespace Frostlight
                 flake.Push *= Math.Max(0, 1f - 4f * delta);
                 flake.Lift *= Math.Max(0, 1f - 4.7f * delta);
 
-                Snowbank hit = null;
-                float hitX = 0;
-                if (flake.Y > oldY)
-                {
-                    foreach (Snowbank bank in activeBanks)
-                    {
-                        if (flake.Depth > 0.68f && bank.Edge != desktopEdge)
-                            continue;
-                        float lip = bank.Edge.Top - Math.Min(3f, bank.Peak * 0.45f);
-                        if (oldY >= lip || flake.Y < lip || (hit != null && bank.Edge.Top >= hit.Edge.Top))
-                            continue;
-                        float x = oldX + (flake.X - oldX) * ((lip - oldY) / (flake.Y - oldY));
-                        if (x < bank.Edge.Left || x >= bank.Edge.Right)
-                            continue;
-                        hit = bank;
-                        hitX = x;
-                    }
-                }
+                float hitX;
+                Snowbank hit = FindLanding(oldX, oldY, flake.X, flake.Y, desktopEdge,
+                    flake.Depth > 0.68f, 0, out hitX);
 
                 if (hit != null)
                 {
@@ -333,6 +530,73 @@ namespace Frostlight
                     flake.X = size.Width + 9;
             }
             lastCursor = cursor;
+        }
+
+        private void AdvanceSnowChunks(Size size, Rectangle desktopEdge, float delta, float scale)
+        {
+            for (int i = snowChunks.Count - 1; i >= 0; i--)
+            {
+                SnowChunk chunk = snowChunks[i];
+                float oldX = chunk.X;
+                float oldY = chunk.Y;
+                chunk.X += chunk.VelocityX * delta;
+                chunk.Y += chunk.VelocityY * delta;
+                chunk.VelocityY += 340f * scale * delta;
+                chunk.VelocityX *= Math.Max(0f, 1f - 0.7f * delta);
+                chunk.Age += delta;
+
+                float hitX;
+                Snowbank hit = FindLanding(oldX, oldY, chunk.X, chunk.Y, desktopEdge, false,
+                    chunk.SourceTop + 4, out hitX);
+                if (hit != null)
+                {
+                    int deposits = Math.Max(1, (int)(chunk.Radius / (2.5f * scale)));
+                    for (int j = 0; j < deposits; j++)
+                        hit.Collect(hitX, scale);
+                    snowChunks.RemoveAt(i);
+                }
+                else if (chunk.Age > 3.5f || chunk.X < -30f || chunk.X > size.Width + 30f
+                    || chunk.Y > size.Height + 20f)
+                    snowChunks.RemoveAt(i);
+                else
+                    snowChunks[i] = chunk;
+            }
+        }
+
+        private Snowbank FindLanding(float oldX, float oldY, float x, float y,
+            Rectangle desktopEdge, bool groundOnly, int minimumY, out float hitX)
+        {
+            hitX = 0;
+            if (y <= oldY)
+                return null;
+            Snowbank hit = null;
+            foreach (Snowbank bank in activeBanks)
+            {
+                if (bank.Edge.Top < minimumY || (groundOnly && bank.Edge != desktopEdge))
+                    continue;
+                float lip = bank.Edge.Top - Math.Min(3f, bank.Peak * 0.45f);
+                if (oldY >= lip || y < lip || (hit != null && bank.Edge.Top >= hit.Edge.Top))
+                    continue;
+                float point = oldX + (x - oldX) * ((lip - oldY) / (y - oldY));
+                if (point >= bank.Edge.Left && point < bank.Edge.Right)
+                {
+                    hit = bank;
+                    hitX = point;
+                }
+            }
+            return hit;
+        }
+
+        private void DrawSnowChunks(Graphics graphics)
+        {
+            foreach (SnowChunk chunk in snowChunks)
+            {
+                float size = chunk.Radius * 2f;
+                graphics.FillEllipse(snowShadow, chunk.X - chunk.Radius, chunk.Y - chunk.Radius * 0.52f,
+                    size, size * 0.71f);
+                graphics.FillEllipse(snowFill, chunk.X - chunk.Radius, chunk.Y - chunk.Radius * 0.70f,
+                    size * 0.86f, size * 0.61f);
+            }
         }
 
         private void DrawBanks(Graphics graphics, float delta, float scale)
@@ -350,25 +614,46 @@ namespace Frostlight
                 banks.Remove(edge);
         }
 
-        private void DrawVillage(Graphics g, Rectangle edge, float scale)
+        private void DrawVillage(Graphics g, Rectangle left, Rectangle right, float scale, float treeBend)
         {
-            if (edge.Width < 180 || edge.Top < 100)
+            if (left.Width < 110 || left.Top < 100)
                 return;
-            float start = edge.Left + 61 * scale;
-            float end = edge.Right - 53 * scale;
-            float baseline = edge.Top + 3f;
-            g.FillEllipse(snowShadow, start - 56 * scale, baseline - 5.5f * scale, 153 * scale, 7 * scale);
-            g.FillEllipse(snowFill, start - 52 * scale, baseline - 7.5f * scale, 145 * scale, 6 * scale);
-            DrawSprite(g, tree, start, baseline, scale * 0.93f);
-            DrawSprite(g, redGift, start + 49 * scale, baseline, scale * 0.86f);
-            DrawSprite(g, blueGift, start + 76 * scale, baseline, scale * 0.68f);
-            if (edge.Width > 365 * scale)
+            float start = left.Left + 61 * scale;
+            float end = right.Right - 53 * scale;
+            float baseline = left.Top - 2f * scale;
+            if (Math.Abs(treeBend) < 0.04f)
+                DrawSprite(g, tree, start, baseline, scale * 0.91f);
+            else
             {
-                g.FillEllipse(snowShadow, end - 86 * scale, baseline - 5.5f * scale, 137 * scale, 7 * scale);
-                g.FillEllipse(snowFill, end - 82 * scale, baseline - 7.5f * scale, 129 * scale, 6 * scale);
-                DrawSprite(g, snowman, end, baseline + (float)Math.Sin(time * 1.7f) * 0.65f, scale * 0.94f);
-                DrawSprite(g, blueGift, end - 47 * scale, baseline, scale * 0.88f);
-                DrawSprite(g, redGift, end - 70 * scale, baseline, scale * 0.67f);
+                GraphicsState treePosition = g.Save();
+                g.TranslateTransform(start, baseline);
+                g.RotateTransform(treeBend);
+                DrawSprite(g, tree, 0, 0, scale * 0.91f);
+                g.Restore(treePosition);
+            }
+            DrawSprite(g, blueGift, start + 58 * scale, baseline - 1.5f * scale, scale * 0.54f);
+            DrawSprite(g, redGift, start + 41 * scale, baseline + 2.5f * scale, scale * 0.69f);
+            DrawSprite(g, snowman, end, baseline + (float)Math.Sin(time * 1.7f) * 0.65f, scale * 0.76f);
+            DrawSprite(g, blueGift, end - 36 * scale, baseline + 1.5f * scale, scale * 0.57f);
+        }
+
+        private static void DrawVillageBase(Graphics g, Rectangle edge, float scale)
+        {
+            if (edge.Width < 110 || edge.Top < 100)
+                return;
+            float y = edge.Top - 0.7f;
+            float left = edge.Left, right = edge.Right, middle = left + edge.Width * 0.55f;
+            using (var slope = new GraphicsPath())
+            using (var reflectedLight = new LinearGradientBrush(
+                new RectangleF(left, y - 15 * scale, edge.Width, 15 * scale),
+                Color.FromArgb(120, 185, 213, 250), Color.FromArgb(20, 33, 60, 121), 90))
+            {
+                slope.AddBezier(left, y, left + edge.Width * 0.12f, y - 13 * scale,
+                    left + edge.Width * 0.28f, y - 9 * scale, middle, y - 5 * scale);
+                slope.AddBezier(middle, y - 5 * scale, left + edge.Width * 0.76f, y - 14 * scale,
+                    right - edge.Width * 0.11f, y - 8 * scale, right, y);
+                slope.CloseFigure();
+                g.FillPath(reflectedLight, slope);
             }
         }
 
@@ -442,20 +727,20 @@ namespace Frostlight
                 Ellipse(g, Color.FromArgb(85, 25, 54, 78), 7, 139, 98, 8);
                 Fill(g, Color.FromArgb(99, 67, 64), 48, 116, 16, 24);
                 Fill(g, Color.FromArgb(167, 104, 79), 48, 118, 7, 19);
-                PaintBough(g, 56, 63, 49, 65, Color.FromArgb(25, 107, 95));
-                PaintBough(g, 56, 48, 40, 62, Color.FromArgb(30, 128, 109));
-                PaintBough(g, 56, 31, 31, 58, Color.FromArgb(39, 147, 121));
-                PaintBough(g, 56, 19, 21, 48, Color.FromArgb(58, 159, 127));
-                PaintOrnament(g, 31, 82, Color.FromArgb(255, 150, 145));
-                PaintOrnament(g, 62, 76, Color.FromArgb(255, 210, 123));
-                PaintOrnament(g, 44, 50, Color.FromArgb(255, 217, 143));
-                PaintOrnament(g, 71, 54, Color.FromArgb(201, 239, 254));
-                PaintOrnament(g, 40, 111, Color.FromArgb(255, 218, 124));
-                PaintOrnament(g, 77, 119, Color.FromArgb(250, 142, 140));
-                PaintOrnament(g, 60, 101, Color.FromArgb(199, 238, 253));
-                Ellipse(g, Color.FromArgb(73, 255, 213, 126), 40, 0, 32, 32);
-                Star(g, 56, 15, 13.5f, 5.8f, Color.FromArgb(255, 219, 135));
-                Star(g, 55, 13, 7.5f, 3.2f, Color.FromArgb(255, 244, 198));
+                PaintBough(g, 56, 63, 49, 65, Color.FromArgb(12, 125, 92));
+                PaintBough(g, 56, 48, 40, 62, Color.FromArgb(13, 153, 101));
+                PaintBough(g, 56, 31, 31, 58, Color.FromArgb(35, 176, 116));
+                PaintBough(g, 56, 19, 21, 48, Color.FromArgb(54, 198, 133));
+                PaintOrnament(g, 31, 82, Color.FromArgb(255, 94, 119));
+                PaintOrnament(g, 62, 76, Color.FromArgb(255, 220, 96));
+                PaintOrnament(g, 44, 50, Color.FromArgb(255, 230, 124));
+                PaintOrnament(g, 71, 54, Color.FromArgb(146, 224, 255));
+                PaintOrnament(g, 40, 111, Color.FromArgb(255, 220, 96));
+                PaintOrnament(g, 77, 119, Color.FromArgb(255, 101, 135));
+                PaintOrnament(g, 60, 101, Color.FromArgb(151, 227, 255));
+                Ellipse(g, Color.FromArgb(92, 255, 199, 77), 40, 0, 32, 32);
+                Star(g, 56, 15, 13.5f, 5.8f, Color.FromArgb(255, 210, 72));
+                Star(g, 55, 13, 7.5f, 3.2f, Color.FromArgb(255, 248, 193));
             });
         }
 
@@ -463,20 +748,30 @@ namespace Frostlight
         {
             int bottom = top + height;
             using (GraphicsPath path = new GraphicsPath())
-            using (SolidBrush branch = new SolidBrush(green))
+            using (var branch = new LinearGradientBrush(new RectangleF(x - spread, top, spread * 2, height),
+                ControlShade(green, 1.25f), Color.FromArgb(11, 71, 68), 47))
+            using (var rim = new Pen(Color.FromArgb(132, 20, 75, 66), 1.2f))
             {
                 path.AddBezier(x, top, x - 10, bottom - 22, x - spread + 9, bottom - 8, x - spread, bottom - 7);
                 path.AddBezier(x - spread, bottom - 7, x - spread + 8, bottom + 4, x + spread - 5, bottom + 2, x + spread, bottom - 7);
                 path.AddBezier(x + spread, bottom - 7, x + spread - 9, bottom - 12, x + 14, bottom - 31, x, top);
                 path.CloseFigure();
                 g.FillPath(branch, path);
+                g.DrawPath(rim, path);
             }
-            using (Pen garland = new Pen(Color.FromArgb(191, 198, 228, 212), 2.2f))
+            using (Pen garland = new Pen(Color.FromArgb(237, 255, 225, 130), 2.2f))
             {
                 garland.StartCap = LineCap.Round;
                 garland.EndCap = LineCap.Round;
                 g.DrawBezier(garland, x - spread * 0.76f, bottom - 8, x - 5, bottom + 1,
                     x + spread * 0.4f, bottom - 9, x + spread * 0.54f, bottom - 18);
+            }
+            using (var highlight = new Pen(Color.FromArgb(125, 148, 255, 183), 1.45f))
+            {
+                highlight.StartCap = LineCap.Round;
+                highlight.EndCap = LineCap.Round;
+                g.DrawBezier(highlight, x - 1f, top + height * 0.32f, x - spread * 0.18f, bottom - 22f,
+                    x - spread * 0.47f, bottom - 14f, x - spread * 0.62f, bottom - 12f);
             }
         }
 
@@ -510,9 +805,9 @@ namespace Frostlight
                 Polygon(g, Color.FromArgb(245, 151, 64), new PointF(49, 57), new PointF(72, 57), new PointF(50, 63));
                 using (Pen smile = new Pen(Color.FromArgb(60, 82, 98), 1.7f))
                     g.DrawArc(smile, 43, 60, 18, 10, 28, 125);
-                Polygon(g, Color.FromArgb(194, 71, 88), new PointF(55, 73), new PointF(65, 75),
+                Polygon(g, Color.FromArgb(211, 44, 89), new PointF(55, 73), new PointF(65, 75),
                     new PointF(74, 99), new PointF(67, 97), new PointF(61, 102));
-                using (Pen wrap = new Pen(Color.FromArgb(228, 85, 99), 7))
+                using (Pen wrap = new Pen(Color.FromArgb(249, 73, 114), 7))
                 {
                     wrap.StartCap = LineCap.Round;
                     wrap.EndCap = LineCap.Round;
@@ -521,14 +816,14 @@ namespace Frostlight
                 Ellipse(g, Color.FromArgb(89, 109, 127), 50, 92, 4, 4);
                 Ellipse(g, Color.FromArgb(89, 109, 127), 51, 102, 4, 4);
                 using (GraphicsPath cap = new GraphicsPath())
-                using (SolidBrush wool = new SolidBrush(Color.FromArgb(58, 108, 139)))
+                using (SolidBrush wool = new SolidBrush(Color.FromArgb(61, 109, 204)))
                 {
                     cap.AddBezier(29, 43, 26, 13, 52, 11, 61, 17);
                     cap.AddBezier(61, 17, 75, 24, 78, 27, 76, 39);
                     cap.CloseFigure();
                     g.FillPath(wool, cap);
                 }
-                using (Pen brim = new Pen(Color.FromArgb(126, 184, 199), 8f))
+                using (Pen brim = new Pen(Color.FromArgb(129, 204, 255), 8f))
                 {
                     brim.StartCap = LineCap.Round;
                     brim.EndCap = LineCap.Round;
@@ -541,20 +836,43 @@ namespace Frostlight
 
         private static void ShadeSphere(Graphics g, RectangleF shape)
         {
-            using (LinearGradientBrush brush = new LinearGradientBrush(shape, Color.FromArgb(249, 254, 255),
-                Color.FromArgb(170, 210, 232), 82))
-                g.FillEllipse(brush, shape);
+            using (var outline = new GraphicsPath())
+            {
+                outline.AddEllipse(shape);
+                using (var brush = new PathGradientBrush(outline))
+                {
+                    brush.CenterPoint = new PointF(shape.Left + shape.Width * 0.34f,
+                        shape.Top + shape.Height * 0.28f);
+                    brush.InterpolationColors = new ColorBlend {
+                        Colors = new[] { Color.FromArgb(131, 171, 216), Color.FromArgb(219, 240, 255),
+                            Color.FromArgb(255, 253, 239) },
+                        Positions = new[] { 0f, 0.48f, 1f }
+                    };
+                    g.FillPath(brush, outline);
+                }
+                Ellipse(g, Color.FromArgb(155, 255, 255, 247), shape.Left + shape.Width * 0.19f,
+                    shape.Top + shape.Height * 0.14f, shape.Width * 0.22f, shape.Height * 0.12f);
+            }
         }
 
         private static Bitmap CreateGift(Color box, Color ribbon)
         {
             return DrawBitmap(55, 49, delegate(Graphics g)
             {
-                Ellipse(g, Color.FromArgb(82, 22, 53, 74), 5, 43, 45, 5);
-                Fill(g, box, 8, 19, 40, 25);
-                Fill(g, ControlShade(box, 0.82f), 35, 19, 13, 25);
-                Fill(g, ControlShade(box, 1.12f), 5, 16, 45, 8);
-                Fill(g, ribbon, 23, 16, 7, 28);
+                Ellipse(g, Color.FromArgb(94, 28, 44, 98), 6, 43, 44, 5);
+                using (var face = new LinearGradientBrush(new Rectangle(7, 18, 42, 26),
+                    ControlShade(box, 1.18f), ControlShade(box, 0.81f), 52))
+                    g.FillRectangle(face, 9, 19, 31, 24);
+                Polygon(g, ControlShade(box, 0.73f), new PointF(40, 19), new PointF(48, 16),
+                    new PointF(48, 37), new PointF(40, 43));
+                Polygon(g, ControlShade(box, 1.24f), new PointF(6, 17), new PointF(16, 10),
+                    new PointF(49, 10), new PointF(41, 17));
+                Fill(g, ControlShade(box, 1.08f), 6, 17, 35, 6);
+                Polygon(g, ControlShade(box, 0.88f), new PointF(41, 17), new PointF(49, 10),
+                    new PointF(49, 16), new PointF(41, 23));
+                Fill(g, ribbon, 21, 17, 6, 26);
+                Polygon(g, ControlShade(ribbon, 1.16f), new PointF(21, 17), new PointF(29, 10),
+                    new PointF(35, 10), new PointF(27, 17));
                 using (Pen bow = new Pen(ribbon, 2.7f))
                 {
                     bow.StartCap = LineCap.Round;
@@ -603,6 +921,8 @@ namespace Frostlight
 
         public void Dispose()
         {
+            visitors.Dispose();
+            Festive.Dispose();
             if (taskbarFrostTransform != null)
                 taskbarFrostTransform.Dispose();
             bankPath.Dispose();

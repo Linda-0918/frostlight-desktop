@@ -11,20 +11,40 @@ namespace Frostlight
 {
     internal sealed class Overlay : NativeWindow, IDisposable
     {
+        private const int PassiveStyle = 0x080800A8;
+        private const int PlayingStyle = PassiveStyle & ~0x08000020;
+        private const int EscapeShortcut = 0x41;
         private readonly Rectangle bounds;
         private readonly SnowScene scene = new SnowScene();
+        private readonly SnowPlay play;
+        private readonly WallpaperSnow wallpaper = new WallpaperSnow();
         private IntPtr memoryDc;
         private IntPtr dib;
         private IntPtr previousDib;
         private Bitmap bitmap;
         private Graphics graphics;
         private bool visible;
-        private IList<Rectangle> ledges = new Rectangle[0];
+        private bool escapeRegistered;
+        private bool dressing;
+        private readonly List<Rectangle> ledges = new List<Rectangle>();
+        private readonly List<Rectangle> occlusions = new List<Rectangle>();
         private Rectangle workArea;
 
-        internal Overlay(Rectangle bounds)
+        internal Overlay(Rectangle bounds, bool chinese)
         {
             this.bounds = bounds;
+            play = new SnowPlay(chinese);
+            play.ExitRequested += EndPlay;
+            play.Customize += delegate(SnowPlay.Figure figure) {
+                dressing = true;
+                if (escapeRegistered) UnregisterHotKey(Handle, EscapeShortcut);
+                escapeRegistered = false;
+                try { SnowPlay.Dress(figure, chinese, this); }
+                finally {
+                    dressing = false;
+                    if (play.Active) escapeRegistered = RegisterHotKey(Handle, EscapeShortcut, 0x4000, 0x1B);
+                }
+            };
             workArea = new Rectangle(Point.Empty, bounds.Size);
             try
             {
@@ -35,7 +55,7 @@ namespace Frostlight
                     Width = bounds.Width,
                     Height = bounds.Height,
                     Style = unchecked((int)0x80000000), // WS_POPUP
-                    ExStyle = 0x080800A8 // No activate, layered, tool window, transparent, topmost.
+                    ExStyle = PassiveStyle
                 });
                 CreateSurface(bounds.Size);
             }
@@ -46,20 +66,32 @@ namespace Frostlight
             }
         }
 
-        internal void SetDesktop(IList<Rectangle> localLedges, Rectangle localWorkArea)
+        internal bool Playing { get { return play.Active; } }
+        internal FestiveScene Festive { get { return scene.Festive; } }
+        internal List<Rectangle> Occlusions { get { return occlusions; } }
+        internal event Action PlayEnded;
+
+        internal void SetDesktop(IList<WindowLedge> localLedges, Rectangle localWorkArea)
         {
-            ledges = localLedges;
+            scene.UpdateWindows(localLedges);
+            ledges.Clear();
+            foreach (WindowLedge ledge in localLedges)
+                ledges.Add(ledge.Edge);
             workArea = localWorkArea;
+            play.SetGeometry(workArea, ledges);
         }
 
-        internal void Render(Point screenCursor, float elapsedSeconds, int density, bool decorations)
+        internal void Render(Point screenCursor, float elapsedSeconds, int density, bool decorations,
+            FestiveOptions options, int photoIndex, DateTime localTime)
         {
             var cursor = new Point(-1, -1);
             if (bounds.Contains(screenCursor))
                 cursor = new Point(screenCursor.X - bounds.X, screenCursor.Y - bounds.Y);
 
             graphics.Clear(Color.Transparent);
-            scene.Render(graphics, bounds.Size, ledges, workArea, cursor, elapsedSeconds, density, decorations);
+            wallpaper.Render(graphics, bounds.Size, workArea, occlusions, photoIndex, elapsedSeconds);
+            scene.Render(graphics, bounds.Size, ledges, workArea, cursor, elapsedSeconds, density, decorations, options, localTime);
+            play.Render(graphics, elapsedSeconds);
             graphics.Flush(FlushIntention.Sync);
 
             var destination = new NativePoint(bounds.X, bounds.Y);
@@ -79,10 +111,43 @@ namespace Frostlight
 
         internal void Hide()
         {
+            EndPlay();
             if (!visible)
                 return;
             ShowWindow(Handle, 0);
             visible = false;
+        }
+
+        internal bool BeginPlay()
+        {
+            if (!visible || workArea.Width <= 0 || workArea.Height <= 0)
+                return false;
+            play.Active = true;
+            SetInteractionStyle(PlayingStyle);
+            escapeRegistered = RegisterHotKey(Handle, EscapeShortcut, 0x4000, 0x1B);
+            SetForegroundWindow(Handle);
+            return play.Active;
+        }
+
+        internal void EndPlay()
+        {
+            if (!play.Active)
+                return;
+            play.Active = false;
+            if (escapeRegistered)
+                UnregisterHotKey(Handle, EscapeShortcut);
+            escapeRegistered = false;
+            if (GetCapture() == Handle)
+                ReleaseCapture();
+            SetInteractionStyle(PassiveStyle);
+            if (PlayEnded != null)
+                PlayEnded();
+        }
+
+        private void SetInteractionStyle(int style)
+        {
+            SetWindowLongW(Handle, -20, style); // GWL_EXSTYLE
+            SetWindowPos(Handle, IntPtr.Zero, 0, 0, 0, 0, 0x37); // Refresh cached window styles.
         }
 
         private void CreateSurface(Size size)
@@ -113,16 +178,67 @@ namespace Frostlight
 
         protected override void WndProc(ref Message message)
         {
-            if (message.Msg == 0x84) // WM_NCHITTEST
-                message.Result = new IntPtr(-1); // HTTRANSPARENT
-            else
-                base.WndProc(ref message);
+            switch (message.Msg)
+            {
+                case 0x06: // WM_ACTIVATE
+                    if (play.Active && !dressing && (message.WParam.ToInt64() & 0xffff) == 0)
+                        EndPlay();
+                    break;
+                case 0x84: // WM_NCHITTEST
+                    Point point = MousePoint(message.LParam);
+                    point.Offset(-bounds.X, -bounds.Y);
+                    message.Result = new IntPtr(play.Active && play.IsInside(point) ? 1 : -1);
+                    return;
+                case 0x100: // WM_KEYDOWN
+                    if (play.Active && !dressing && message.WParam.ToInt32() == 0x1B)
+                    {
+                        EndPlay();
+                        return;
+                    }
+                    break;
+                case 0x312: // WM_HOTKEY
+                    if (message.WParam.ToInt32() == EscapeShortcut)
+                    {
+                        EndPlay();
+                        return;
+                    }
+                    break;
+                case 0x201: // WM_LBUTTONDOWN
+                    if (play.Active && play.Press(MousePoint(message.LParam)))
+                        SetCapture(Handle);
+                    break;
+                case 0x200: // WM_MOUSEMOVE
+                    if (play.Active)
+                        play.Move(MousePoint(message.LParam));
+                    break;
+                case 0x202: // WM_LBUTTONUP
+                    if (play.Active)
+                    {
+                        play.Release(MousePoint(message.LParam));
+                        if (GetCapture() == Handle)
+                            ReleaseCapture();
+                    }
+                    break;
+                case 0x215: // WM_CAPTURECHANGED
+                    play.CancelDrag();
+                    break;
+            }
+            base.WndProc(ref message);
+        }
+
+        private static Point MousePoint(IntPtr lParam)
+        {
+            long packed = lParam.ToInt64();
+            return new Point(unchecked((short)packed), unchecked((short)(packed >> 16)));
         }
 
         public void Dispose()
         {
+            EndPlay();
             if (Handle != IntPtr.Zero)
                 DestroyHandle();
+            play.Dispose();
+            wallpaper.Dispose();
             scene.Dispose();
             if (graphics != null)
             {
@@ -147,6 +263,30 @@ namespace Frostlight
                 dib = IntPtr.Zero;
             }
         }
+
+        [DllImport("user32.dll", ExactSpelling = true)]
+        private static extern int SetWindowLongW(IntPtr hwnd, int index, int value);
+
+        [DllImport("user32.dll")]
+        private static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int width, int height, uint flags);
+
+        [DllImport("user32.dll")]
+        private static extern bool SetForegroundWindow(IntPtr hwnd);
+
+        [DllImport("user32.dll")]
+        private static extern bool RegisterHotKey(IntPtr hwnd, int id, uint modifiers, uint key);
+
+        [DllImport("user32.dll")]
+        private static extern bool UnregisterHotKey(IntPtr hwnd, int id);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr SetCapture(IntPtr hwnd);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetCapture();
+
+        [DllImport("user32.dll")]
+        private static extern bool ReleaseCapture();
 
         [StructLayout(LayoutKind.Sequential)]
         private struct NativePoint
