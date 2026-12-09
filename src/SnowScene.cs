@@ -8,6 +8,7 @@ namespace Frostlight
 {
     internal sealed class SnowScene : IDisposable
     {
+        private const float MaximumDensityArea = 3840f * 2160f;
         private readonly Random random = new Random(Guid.NewGuid().GetHashCode());
         private readonly List<Flake> flakes = new List<Flake>();
         private readonly Dictionary<Rectangle, Snowbank> banks = new Dictionary<Rectangle, Snowbank>();
@@ -24,6 +25,10 @@ namespace Frostlight
         private readonly Bitmap blueGift = CreateGift(Color.FromArgb(75, 133, 155), Color.FromArgb(251, 229, 163));
         private Size lastSize;
         private Point lastCursor = new Point(-1, -1);
+        private Rectangle taskbarWorkArea;
+        private Snowbank taskbarFrost;
+        private Matrix taskbarFrostTransform;
+        private float frostDeposits;
         private float time;
 
         private sealed class Flake
@@ -53,6 +58,13 @@ namespace Frostlight
                 heights = new float[Math.Max(1, (edge.Width + 11) / 12)];
                 outline = new PointF[heights.Length + 2];
                 cellWidth = (float)edge.Width / heights.Length;
+            }
+
+            public void SeedFrost(float scale)
+            {
+                Active = true;
+                for (int i = 0; i < heights.Length; i++)
+                    heights[i] = (1.3f + 0.4f * (float)Math.Sin(i * 1.1)) * scale;
             }
 
             public void Collect(float x, float scale)
@@ -102,6 +114,7 @@ namespace Frostlight
         {
             if (size.Width < 2 || size.Height < 2)
                 return;
+            density = Math.Max(1, Math.Min(3, density));
             bool resized = size != lastSize;
             if (resized)
             {
@@ -113,14 +126,83 @@ namespace Frostlight
             float delta = Math.Max(0, Math.Min(0.07f, elapsedSeconds));
             float scale = Math.Max(0.82f, Math.Min(1.7f, size.Height / 1000f));
             time = (time + delta) % 10000f;
+            Rectangle usableArea = Rectangle.Intersect(new Rectangle(Point.Empty, size), workArea);
+            if (resized || usableArea != taskbarWorkArea)
+                RefreshTaskbarFrost(size, usableArea, scale);
+
             Rectangle desktopEdge = GetDesktopEdge(size, workArea);
             RefreshEdges(size, ledges, desktopEdge);
             SetFlakeCount(size, density, resized);
             AdvanceFlakes(size, desktopEdge, cursor, delta, scale);
-            DrawBanks(graphics, delta, scale);
-            if (decorations)
-                DrawVillage(graphics, desktopEdge, scale);
-            DrawFlakes(graphics, scale);
+
+            GraphicsState clip = taskbarFrost == null ? null : graphics.Save();
+            try
+            {
+                if (clip != null)
+                    graphics.SetClip(taskbarWorkArea, CombineMode.Intersect);
+                DrawBanks(graphics, delta, scale);
+                if (decorations)
+                    DrawVillage(graphics, desktopEdge, scale);
+                DrawFlakes(graphics, scale);
+                if (taskbarFrost != null)
+                    DrawTaskbarFrost(graphics, delta, scale, density);
+            }
+            finally
+            {
+                if (clip != null)
+                    graphics.Restore(clip);
+            }
+        }
+
+        private void RefreshTaskbarFrost(Size size, Rectangle workArea, float scale)
+        {
+            taskbarWorkArea = workArea;
+            taskbarFrost = null;
+            frostDeposits = 0;
+            if (taskbarFrostTransform != null)
+            {
+                taskbarFrostTransform.Dispose();
+                taskbarFrostTransform = null;
+            }
+            if (workArea.Width <= 0 || workArea.Height <= 0)
+                return;
+
+            int left = workArea.Left;
+            int top = workArea.Top;
+            int right = size.Width - workArea.Right;
+            int largest = Math.Max(top, Math.Max(left, right));
+            // The bottom taskbar already catches falling snow on its upper edge.
+            if (largest <= size.Height - workArea.Bottom)
+                return;
+
+            // Map a horizontal snowbank to the taskbar's inner edge, with frost facing the work area.
+            int length = workArea.Height;
+            const float inset = 1.4f;
+            if (largest == top)
+            {
+                length = workArea.Width;
+                taskbarFrostTransform = new Matrix(1, 0, 0, -1, left, top + inset);
+            }
+            else if (largest == left)
+                taskbarFrostTransform = new Matrix(0, 1, -1, 0, left + inset, top);
+            else
+                taskbarFrostTransform = new Matrix(0, 1, 1, 0, workArea.Right - inset, top);
+
+            taskbarFrost = new Snowbank(new Rectangle(0, 0, length, 1));
+            taskbarFrost.SeedFrost(scale);
+        }
+
+        private void DrawTaskbarFrost(Graphics graphics, float delta, float scale, int density)
+        {
+            frostDeposits += delta * (8f + 4f * density);
+            while (frostDeposits >= 1f)
+            {
+                taskbarFrost.Collect(Next() * taskbarFrost.Edge.Width, scale);
+                frostDeposits -= 1f;
+            }
+            taskbarFrost.Melt(delta, scale);
+            graphics.MultiplyTransform(taskbarFrostTransform);
+            taskbarFrost.Paint(graphics, bankPath, snowFill, snowShadow);
         }
 
         private static Rectangle GetDesktopEdge(Size screen, Rectangle workArea)
@@ -164,9 +246,10 @@ namespace Frostlight
 
         private void SetFlakeCount(Size size, int density, bool fillScreen)
         {
-            float surface = (float)size.Width * size.Height;
+            // Stop scaling at 4K so the same particle cap cannot flatten all three intensities.
+            float surface = Math.Min(MaximumDensityArea, (float)size.Width * size.Height);
             float coverage = (float)Math.Sqrt(surface / 1450000f);
-            int count = Math.Min(700, Math.Max(35, (int)(coverage * (70 + 75 * Math.Max(1, Math.Min(3, density))))));
+            int count = Math.Min(700, Math.Max(35, (int)(coverage * (70 + 75 * density))));
             if (flakes.Count > count)
                 flakes.RemoveRange(count, flakes.Count - count);
             while (flakes.Count < count)
@@ -520,6 +603,8 @@ namespace Frostlight
 
         public void Dispose()
         {
+            if (taskbarFrostTransform != null)
+                taskbarFrostTransform.Dispose();
             bankPath.Dispose();
             snowFill.Dispose();
             snowShadow.Dispose();

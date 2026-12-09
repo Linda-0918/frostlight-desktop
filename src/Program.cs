@@ -11,8 +11,8 @@ using System.Windows.Forms;
 
 [assembly: AssemblyTitle("Frostlight Desktop")]
 [assembly: AssemblyDescription("Desktop snowfall and winter decorations for Windows")]
-[assembly: AssemblyVersion("1.0.0.0")]
-[assembly: AssemblyFileVersion("1.0.0.0")]
+[assembly: AssemblyVersion("1.0.1.0")]
+[assembly: AssemblyFileVersion("1.0.1.0")]
 
 namespace Frostlight
 {
@@ -50,6 +50,7 @@ namespace Frostlight
         {
             internal readonly Rectangle Bounds;
             internal readonly Overlay Layer;
+            internal bool Fullscreen;
 
             internal Display(Rectangle bounds) { Bounds = bounds; Layer = new Overlay(bounds); }
             public void Dispose() { Layer.Dispose(); }
@@ -74,6 +75,7 @@ namespace Frostlight
         private int density = 2;
         private long previousFrame;
         private long desktopRefresh;
+        private long fullscreenRefresh;
         private bool disposed;
 
         internal SnowApp()
@@ -161,12 +163,19 @@ namespace Frostlight
             {
                 RefreshDisplays();
                 desktopRefresh = now + 600;
+                fullscreenRefresh = 0;
+            }
+            if (now >= fullscreenRefresh)
+            {
+                foreach (Display display in displays.Values)
+                    display.Fullscreen = DesktopWindows.IsFullscreen(display.Bounds, processId);
+                fullscreenRefresh = now + 160;
             }
 
             Point cursor = Cursor.Position;
             foreach (Display display in displays.Values)
             {
-                if (DesktopWindows.IsFullscreen(display.Bounds, processId))
+                if (display.Fullscreen)
                 {
                     display.Layer.Hide();
                     continue;

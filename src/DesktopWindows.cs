@@ -18,6 +18,7 @@ namespace Frostlight
         private const int Cloaked = 14;
         private const int MinimumLedgeWidth = 24;
         private const int MinimumWindowHeight = 24;
+        private const int MinimumFullscreenOverlap = 24;
         private const int FullscreenTolerance = 2;
 
         internal static List<Rectangle> GetLedges(Rectangle screenBounds, int processId)
@@ -67,21 +68,35 @@ namespace Frostlight
 
         internal static bool IsFullscreen(Rectangle screenBounds, int processId)
         {
-            IntPtr foreground = GetForegroundWindow();
-            Rectangle bounds;
-            if (!TryGetApplicationBounds(foreground, GetShellWindow(), processId, new StringBuilder(128), out bounds))
-                return false;
+            bool fullscreen = false;
+            var className = new StringBuilder(128);
+            IntPtr shellWindow = GetShellWindow();
 
-            // A maximized decorated window can cover nearly the whole monitor
-            // when the taskbar is set to auto-hide.
-            int style = GetWindowLongW(foreground, WindowStyle);
-            if (IsZoomed(foreground) && ((style & Caption) == Caption || (style & ThickFrame) != 0))
-                return false;
+            // The top application can differ per monitor, independently of keyboard focus.
+            EnumWindows(delegate(IntPtr window, IntPtr unused)
+            {
+                Rectangle bounds;
+                if (!TryGetApplicationBounds(window, shellWindow, processId, className, out bounds))
+                    return true;
 
-            return bounds.Left <= screenBounds.Left + FullscreenTolerance
-                && bounds.Top <= screenBounds.Top + FullscreenTolerance
-                && bounds.Right >= screenBounds.Right - FullscreenTolerance
-                && bounds.Bottom >= screenBounds.Bottom - FullscreenTolerance;
+                Rectangle overlap = Rectangle.Intersect(screenBounds, bounds);
+                if (overlap.Width < MinimumFullscreenOverlap || overlap.Height < MinimumFullscreenOverlap)
+                    return true;
+
+                fullscreen = bounds.Left <= screenBounds.Left + FullscreenTolerance
+                    && bounds.Top <= screenBounds.Top + FullscreenTolerance
+                    && bounds.Right >= screenBounds.Right - FullscreenTolerance
+                    && bounds.Bottom >= screenBounds.Bottom - FullscreenTolerance;
+                if (fullscreen && IsZoomed(window))
+                {
+                    // A decorated maximized window can fill a monitor with an auto-hidden taskbar.
+                    int style = GetWindowLongW(window, WindowStyle);
+                    fullscreen = (style & Caption) != Caption && (style & ThickFrame) == 0;
+                }
+
+                return false;
+            }, IntPtr.Zero);
+            return fullscreen;
         }
 
         private static void SubtractCoveredSpans(List<Rectangle> spans, int firstSpan, Rectangle cover)
@@ -172,9 +187,6 @@ namespace Frostlight
 
         [DllImport("user32.dll")]
         private static extern IntPtr GetShellWindow();
-
-        [DllImport("user32.dll")]
-        private static extern IntPtr GetForegroundWindow();
 
         [DllImport("user32.dll")]
         private static extern bool IsWindowVisible(IntPtr window);
