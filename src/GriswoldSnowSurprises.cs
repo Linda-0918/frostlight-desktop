@@ -45,9 +45,11 @@ namespace Frostlight
                     float offset = inset + work.Width * Between(0, 0.16f);
                     snowmanX = left ? work.Left + offset : work.Right - offset;
                     snowmanAge = 0;
-                    snowmanDuration = Between(34, 46);
                     NewDust(new PointF(snowmanX, floor - 8 * scale), scale, 26, true);
                 }
+                else
+                    snowmanAge = Math.Min(snowmanAge, 0.65f);
+                snowmanDuration = Between(34, 46);
             }
             if (snowballRequested)
             {

@@ -11,12 +11,27 @@ namespace Frostlight
     {
         internal sealed class Figure
         {
-            internal float X, Base, Radius, FallSpeed;
+            internal float X, Base, Radius, MiddleRadius, HeadRadius, FallSpeed;
             internal int Count = 2;
             internal string Name = "";
             internal int Hat, Scarf;
 
-            internal float Top { get { return Base - Radius * (Count == 3 ? 4.15f : 3.15f); } }
+            internal float MiddleY
+            {
+                get { return Base - 2 * Radius - MiddleRadius + Overlap(Radius, MiddleRadius); }
+            }
+
+            internal float HeadY
+            {
+                get { return MiddleY - MiddleRadius - HeadRadius + Overlap(MiddleRadius, HeadRadius); }
+            }
+
+            internal float Top { get { return Count == 3 ? HeadY - HeadRadius : MiddleY - MiddleRadius; } }
+
+            private static float Overlap(float lowerRadius, float upperRadius)
+            {
+                return 0.55f * Math.Min(lowerRadius, upperRadius);
+            }
         }
 
         private sealed class Ball
@@ -97,7 +112,8 @@ namespace Frostlight
             }
             foreach (Figure figure in figures)
             {
-                if (figure.Count == 3 && Math.Abs(figure.X - point.X) < 1.3f * figure.Radius
+                float widest = Math.Max(figure.Radius, Math.Max(figure.MiddleRadius, figure.HeadRadius));
+                if (figure.Count == 3 && Math.Abs(figure.X - point.X) < 1.3f * widest
                     && point.Y >= figure.Top - 18 * scale && point.Y <= figure.Base)
                 {
                     if (Customize != null)
@@ -196,9 +212,10 @@ namespace Frostlight
         {
             foreach (Figure figure in figures)
             {
-                if (figure.Count == 2 && Math.Abs(figure.X - ball.X) < figure.Radius * 1.55f
-                    && Math.Abs(figure.Top - ball.Y - ball.Radius) < figure.Radius * 1.9f)
+                if (figure.Count == 2 && Math.Abs(figure.X - ball.X) < figure.MiddleRadius * 1.55f
+                    && Math.Abs(figure.Top - ball.Y - ball.Radius) < figure.MiddleRadius * 1.9f)
                 {
+                    figure.HeadRadius = ball.Radius;
                     figure.Count = 3;
                     balls.Remove(ball);
                     return true;
@@ -213,7 +230,7 @@ namespace Frostlight
                     continue;
                 figures.Add(new Figure {
                     X = lower.X, Base = lower.Y + lower.Radius,
-                    Radius = Math.Max(10 * scale, lower.Radius)
+                    Radius = lower.Radius, MiddleRadius = ball.Radius
                 });
                 balls.Remove(lower);
                 balls.Remove(ball);
@@ -314,46 +331,49 @@ namespace Frostlight
 
         private void DrawFigure(Graphics g, Figure figure)
         {
-            float x = figure.X, r = figure.Radius, mid = figure.Base - r * 2.34f;
-            SnowCircle(g, x, figure.Base - r, r);
-            SnowCircle(g, x, mid, r * 0.77f);
+            float x = figure.X, mid = figure.MiddleY;
+            SnowCircle(g, x, figure.Base - figure.Radius, figure.Radius);
+            SnowCircle(g, x, mid, figure.MiddleRadius);
             if (figure.Count < 3)
                 return;
-            float head = figure.Base - r * 3.47f;
-            SnowCircle(g, x, head, r * 0.66f);
+            float head = figure.HeadY, r = figure.HeadRadius;
+            SnowCircle(g, x, head, r);
             Color scarf = Scarves[figure.Scarf];
+            float neck = Math.Min(figure.MiddleRadius, r);
             fill.Color = scarf;
-            g.FillEllipse(fill, x - r * 0.72f, head + r * 0.48f, r * 1.44f, r * 0.39f);
-            g.FillRectangle(fill, x + r * 0.35f, head + r * 0.72f, r * 0.28f, r * 0.58f);
+            g.FillEllipse(fill, x - neck * 1.08f, head + r - neck * 0.27f, neck * 2.16f, neck * 0.58f);
+            g.FillRectangle(fill, x + neck * 0.53f, head + r, neck * 0.42f, neck * 0.88f);
             fill.Color = Color.FromArgb(255, 144, 71);
-            g.FillPolygon(fill, new[] { new PointF(x, head + r * 0.06f),
-                new PointF(x + r * 0.55f, head + r * 0.23f), new PointF(x, head + r * 0.25f) });
+            g.FillPolygon(fill, new[] { new PointF(x, head + r * 0.09f),
+                new PointF(x + r * 0.83f, head + r * 0.35f), new PointF(x, head + r * 0.38f) });
             fill.Color = Color.FromArgb(36, 57, 73);
-            g.FillEllipse(fill, x - r * 0.30f, head - r * 0.18f, r * 0.14f, r * 0.16f);
-            g.FillEllipse(fill, x + r * 0.16f, head - r * 0.18f, r * 0.14f, r * 0.16f);
+            g.FillEllipse(fill, x - r * 0.45f, head - r * 0.27f, r * 0.21f, r * 0.24f);
+            g.FillEllipse(fill, x + r * 0.24f, head - r * 0.27f, r * 0.21f, r * 0.24f);
+            float button = figure.MiddleRadius * 0.2f;
             for (int i = 0; i < 2; i++)
-                g.FillEllipse(fill, x - r * 0.08f, mid + (i - 0.7f) * r * 0.36f, r * 0.16f, r * 0.16f);
+                g.FillEllipse(fill, x - button / 2, mid + (i - 0.7f) * figure.MiddleRadius * 0.46f, button, button);
 
             if (figure.Hat == 1)
             {
                 fill.Color = scarf;
-                g.FillEllipse(fill, x - r * 0.61f, head - r * 0.97f, r * 1.22f, r * 0.64f);
-                g.FillEllipse(fill, x - r * 0.13f, head - r * 1.09f, r * 0.26f, r * 0.24f);
+                g.FillEllipse(fill, x - r * 0.92f, head - r * 1.47f, r * 1.84f, r * 0.97f);
+                g.FillEllipse(fill, x - r * 0.2f, head - r * 1.65f, r * 0.4f, r * 0.36f);
             }
             else if (figure.Hat == 0)
             {
-                g.FillRectangle(fill, x - r * 0.49f, head - r * 0.91f, r * 0.98f, r * 0.52f);
-                g.FillEllipse(fill, x - r * 0.7f, head - r * 0.46f, r * 1.4f, r * 0.22f);
+                g.FillRectangle(fill, x - r * 0.74f, head - r * 1.38f, r * 1.48f, r * 0.79f);
+                g.FillEllipse(fill, x - r * 1.06f, head - r * 0.7f, r * 2.12f, r * 0.33f);
             }
             if (figure.Name.Length > 0)
             {
                 SizeF measure = g.MeasureString(figure.Name, nameFont);
                 float width = measure.Width + 14;
                 float left = Math.Max(area.Left, Math.Min(area.Right - width, x - width / 2));
+                float labelTop = head - r * 1.93f - measure.Height;
                 fill.Color = Color.FromArgb(220, 16, 40, 59);
-                g.FillRectangle(fill, left, head - r * 1.28f - measure.Height, width, measure.Height + 2);
+                g.FillRectangle(fill, left, labelTop, width, measure.Height + 2);
                 fill.Color = Color.FromArgb(245, 251, 255);
-                g.DrawString(figure.Name, nameFont, fill, left + 7, head - r * 1.28f - measure.Height);
+                g.DrawString(figure.Name, nameFont, fill, left + 7, labelTop);
             }
         }
 
@@ -377,8 +397,8 @@ namespace Frostlight
                 return;
             fill.Color = Color.FromArgb(255, 234, 247, 250);
             using (var layout = new StringFormat { LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter })
-                g.DrawString(chinese ? "沿积雪拖动滚雪球，拖起可抛。叠成雪人后点击换装。" :
-                    "Drag along snow to roll a ball. Throw it or stack three, then click your snowman.",
+                g.DrawString(chinese ? "沿屏幕底部或窗口上沿横拖，拖得越远雪球越大。叠三颗后点击雪人换装。" :
+                    "Drag along the bottom of the screen or the top of a window. Longer drags make bigger balls. Stack three, then click to dress.",
                     instructions, fill, Rectangle.FromLTRB(panel.Left + 13, panel.Top + 2, exitButton.Left - 8, panel.Bottom - 2), layout);
         }
 

@@ -28,8 +28,12 @@ namespace Frostlight
         };
         private const int WarmWhiteIndex = 5;
 
+        private enum Edge { Top, Left, Right }
+
         private sealed class Run
         {
+            internal Edge Edge;
+            internal bool Visible;
             internal PointF Start;
             internal PointF Along;
             internal PointF Inward;
@@ -71,7 +75,8 @@ namespace Frostlight
         private bool active;
 
         internal void Render(Graphics g, Size size, Rectangle workArea, Point cursor,
-            float dx, float dy, float scale, float time, float delta, bool enabled, bool warm)
+            float dx, float dy, float scale, float time, float delta, bool enabled, bool warm,
+            bool left = false, bool right = false)
         {
             if (!enabled)
             {
@@ -91,9 +96,17 @@ namespace Frostlight
                     g.SetClip(work, CombineMode.Intersect);
                 }
                 foreach (Run run in runs)
-                    DrawWire(g, run, cursor, dx, dy, Math.Min(0.08f, delta));
+                {
+                    bool visible = run.Edge == Edge.Top || (run.Edge == Edge.Left ? left : right);
+                    if (visible)
+                        DrawWire(g, run, cursor, dx, dy, Math.Min(0.08f, delta));
+                    else if (run.Visible)
+                        Array.Clear(run.Scallops, 0, run.Scallops.Length);
+                    run.Visible = visible;
+                }
                 foreach (Run run in runs)
-                    DrawLamps(g, run, time, warm);
+                    if (run.Visible)
+                        DrawLamps(g, run, time, warm);
             }
             finally
             {
@@ -123,18 +136,19 @@ namespace Frostlight
             float sideBottom = work.Bottom - 10f;
             int order = 0;
             ulong seed = 0x51AB;
+            // Plan every available run in the same order so toggling a side never reseeds the top bulbs.
             // Keep both side runs out of the taskbar strip when a taskbar occupies that edge.
             if (work.Left == 0)
-                AddRun(new PointF(3.5f, sideBottom), new PointF(0, -1), new PointF(1, 0),
+                AddRun(Edge.Left, new PointF(3.5f, sideBottom), new PointF(0, -1), new PointF(1, 0),
                     sideBottom - sideTop, 4.5f * scale, -0.86f, ref order, ref seed);
-            AddRun(new PointF(work.Left + inset, top), new PointF(1, 0), new PointF(0, 1),
+            AddRun(Edge.Top, new PointF(work.Left + inset, top), new PointF(1, 0), new PointF(0, 1),
                 work.Width - 2 * inset, 7f * scale, 0, ref order, ref seed);
             if (work.Right == size.Width)
-                AddRun(new PointF(size.Width - 3.5f, sideTop), new PointF(0, 1), new PointF(-1, 0),
+                AddRun(Edge.Right, new PointF(size.Width - 3.5f, sideTop), new PointF(0, 1), new PointF(-1, 0),
                     sideBottom - sideTop, 4.5f * scale, 0.86f, ref order, ref seed);
         }
 
-        private void AddRun(PointF start, PointF along, PointF inward, float length, float sag,
+        private void AddRun(Edge edge, PointF start, PointF along, PointF inward, float length, float sag,
             float angle, ref int order, ref ulong seed)
         {
             float pitch = 40f * Math.Max(lightScale, 0.75f);
@@ -143,6 +157,7 @@ namespace Frostlight
 
             int scallops = Math.Max(1, (int)(length / pitch) / LampsPerScallop);
             var run = new Run {
+                Edge = edge,
                 Start = start,
                 Along = along,
                 Inward = inward,

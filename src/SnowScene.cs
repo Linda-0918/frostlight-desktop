@@ -51,6 +51,8 @@ namespace Frostlight
 
         internal SnowScene() { nextSurprise = 90 + random.Next(71); }
 
+        internal event Action AutomaticFrostRequested;
+
         private enum FlakeShape
         {
             Far, Mid, Near, Bokeh, Crystal
@@ -126,13 +128,37 @@ namespace Frostlight
 
             public void Collect(float x, float scale)
             {
-                int cell = Math.Min(heights.Length - 1, Math.Max(0, (int)((x - Edge.Left) / cellWidth)));
+                int cell = CellIndex(x);
                 float limit = 8.5f * scale;
-                heights[cell] = Math.Min(limit, heights[cell] + 1.1f * scale);
-                if (cell > 0)
-                    heights[cell - 1] = Math.Min(limit, heights[cell - 1] + 0.38f * scale);
-                if (cell + 1 < heights.Length)
-                    heights[cell + 1] = Math.Min(limit, heights[cell + 1] + 0.38f * scale);
+                Deposit(cell, 1.1f * scale, limit);
+                Deposit(cell - 1, 0.38f * scale, limit);
+                Deposit(cell + 1, 0.38f * scale, limit);
+            }
+
+            public bool CollectFlake(float x, float radius, float scale)
+            {
+                int cell = CellIndex(x);
+                float limit = 8.5f * scale;
+                if (heights[cell] >= limit - 0.12f * scale)
+                    return false;
+                float rise = (1.5f + radius * 0.21f) * scale;
+                Deposit(cell, rise, limit);
+                Deposit(cell - 1, rise * 0.48f, limit);
+                Deposit(cell + 1, rise * 0.48f, limit);
+                Deposit(cell - 2, rise * 0.16f, limit);
+                Deposit(cell + 2, rise * 0.16f, limit);
+                return true;
+            }
+
+            private void Deposit(int cell, float amount, float limit)
+            {
+                if (cell >= 0 && cell < heights.Length)
+                    heights[cell] = Math.Min(limit, heights[cell] + amount);
+            }
+
+            private int CellIndex(float x)
+            {
+                return Math.Min(heights.Length - 1, Math.Max(0, (int)((x - Edge.Left) / cellWidth)));
             }
 
             public void TransferTo(Snowbank destination, int offsetX, float scale)
@@ -190,11 +216,11 @@ namespace Frostlight
                 }
             }
 
-            public void Paint(Graphics g, GraphicsPath path, Brush shadow)
+            public void Paint(Graphics g, GraphicsPath path, Brush shadow, float inset = 0f)
             {
                 if (Peak < 0.18f)
                     return;
-                float baseline = Edge.Top + 0.5f;
+                float baseline = Edge.Top + 0.5f + inset;
                 float right = Edge.Right;
                 outline[0] = new PointF(Edge.Left, baseline);
                 for (int i = 0; i < heights.Length; i++)
@@ -231,7 +257,7 @@ namespace Frostlight
             foreach (WindowLedge ledge in ledges)
             {
                 // Track the same exposed window ledges that RefreshEdges uses for accumulation.
-                if (ledge.Edge.Top < 3 || (!lastSize.IsEmpty && ledge.Edge.Top >= ground.Top))
+                if (ledge.Edge.Top < 0 || (!lastSize.IsEmpty && ledge.Edge.Top >= ground.Top))
                     continue;
                 WindowTrack current;
                 if (!nextWindows.TryGetValue(ledge.Window, out current))
@@ -371,7 +397,11 @@ namespace Frostlight
             time = (time + delta) % 10000f;
             if (options != null && options.Surprises && (nextSurprise -= delta) <= 0)
             {
-                RequestSurprise((WinterSurprise)random.Next((int)WinterSurprise.Fireworks));
+                var effect = (WinterSurprise)random.Next((int)WinterSurprise.Fireworks);
+                if (effect == WinterSurprise.Frost && AutomaticFrostRequested != null)
+                    AutomaticFrostRequested();
+                else
+                    RequestSurprise(effect);
                 nextSurprise = 145 + random.Next(111);
             }
             sky.Advance(delta);
@@ -385,7 +415,7 @@ namespace Frostlight
             PlaceVillage(desktopEdge, villageScale, out leftVillage, out rightVillage);
             RefreshEdges(size, ledges, desktopEdge);
             SetFlakeCount(size, density, resized);
-            AdvanceFlakes(size, desktopEdge, cursor, delta, scale);
+            AdvanceFlakes(size, desktopEdge, usableArea.Top, cursor, delta, scale);
             AdvanceSnowChunks(size, desktopEdge, delta, scale);
 
             GraphicsState clip = taskbarFrost == null ? null : graphics.Save();
@@ -405,6 +435,7 @@ namespace Frostlight
                     DrawVillageBase(graphics, leftVillage, villageScale);
                     DrawVillageBase(graphics, rightVillage, villageScale);
                 }
+                DrawBanks(graphics, delta, scale, usableArea.Top);
                 if (options != null)
                 {
                     Snowbank plowBank = taskbarFrost;
@@ -414,7 +445,7 @@ namespace Frostlight
                     Festive.Render(graphics, size, desktopEdge, usableArea, cursor, delta, scale, decorations,
                         options.Lights, options.Pet, options.Surprises, options.AutoPlow,
                         plowBank == null ? 0f : plowBank.Peak, clearSnow, localTime, options.WarmLights, ledges,
-                        leftVillage, villageScale);
+                        leftVillage, villageScale, options.LightLeft, options.LightRight);
                     if (options.Characters)
                         visitors.Render(graphics, desktopEdge, cursor, villageScale, delta,
                             leftVillage.Left + leftVillage.Width * 0.77f,
@@ -423,7 +454,6 @@ namespace Frostlight
                 squirrel.Render(graphics, desktopEdge, ledges, delta, scale,
                     (surface, x, direction, landed) => KickWindowSnow(surface, x, direction, landed, scale));
                 sled.Render(graphics, usableArea, desktopEdge, ledges, delta, scale, ClearSurfaceSnow);
-                DrawBanks(graphics, delta, scale);
                 if (decorations)
                     DrawVillage(graphics, leftVillage, rightVillage, villageScale,
                         options == null ? 0f : Festive.TreeBend);
@@ -555,7 +585,7 @@ namespace Frostlight
             {
                 int left = Math.Max(0, ledge.Left);
                 int right = Math.Min(size.Width, ledge.Right);
-                if (ledge.Top >= 3 && ledge.Top < desktopEdge.Top && right - left >= 16)
+                if (ledge.Top >= 0 && ledge.Top < desktopEdge.Top && right - left >= 16)
                     TrackEdge(new Rectangle(left, ledge.Top, right - left, 1));
             }
         }
@@ -648,7 +678,7 @@ namespace Frostlight
             flake.OpacityLevel = Math.Min(FlakeOpacityLevels - 1, (int)(Next() * FlakeOpacityLevels));
         }
 
-        private void AdvanceFlakes(Size size, Rectangle desktopEdge, Point cursor, float delta, float scale)
+        private void AdvanceFlakes(Size size, Rectangle desktopEdge, int workTop, Point cursor, float delta, float scale)
         {
             float wind = 10f + 12f * (float)Math.Sin(time * 0.42f) + sky.Wind;
             bool sweep = cursor.X >= 0 && cursor.Y >= 0 && lastCursor.X >= 0 && lastCursor.Y >= 0
@@ -684,11 +714,15 @@ namespace Frostlight
                 Snowbank hit = FindLanding(oldX, oldY, flake.X, flake.Y, desktopEdge,
                     flake.LandsOnWindows, 0, out hitX);
 
-                if (hit != null)
+                if (hit != null && hit.Edge == desktopEdge)
                 {
                     hit.Collect(hitX, scale);
                     Reset(flake, size, false);
                 }
+                // A window flush with the work-area ceiling collects snow as it enters view.
+                // Let these flakes continue so a maximized window still has snowfall in front.
+                else if (hit != null && hit.CollectFlake(hitX, flake.Radius, scale) && hit.Edge.Top > workTop + 2)
+                    Reset(flake, size, false);
                 else if (flake.Y > size.Height + flake.Radius * scale + 4f)
                     Reset(flake, size, false);
                 else if (flake.X > size.Width + 70f)
@@ -713,7 +747,7 @@ namespace Frostlight
                 chunk.Age += delta;
 
                 float hitX;
-                Snowbank hit = FindLanding(oldX, oldY, chunk.X, chunk.Y, desktopEdge, false,
+                Snowbank hit = FindLanding(oldX, oldY, chunk.X, chunk.Y, desktopEdge, true,
                     chunk.SourceTop + 4, out hitX);
                 if (hit != null)
                 {
@@ -731,7 +765,7 @@ namespace Frostlight
         }
 
         private Snowbank FindLanding(float oldX, float oldY, float x, float y,
-            Rectangle desktopEdge, bool groundOnly, int minimumY, out float hitX)
+            Rectangle desktopEdge, bool collectOnWindows, int minimumY, out float hitX)
         {
             hitX = 0;
             if (y <= oldY)
@@ -739,7 +773,7 @@ namespace Frostlight
             Snowbank hit = null;
             foreach (Snowbank bank in activeBanks)
             {
-                if (bank.Edge.Top < minimumY || (groundOnly && bank.Edge != desktopEdge))
+                if (bank.Edge.Top < minimumY || (!collectOnWindows && bank.Edge != desktopEdge))
                     continue;
                 float lip = bank.Edge.Top - Math.Min(3f, bank.Peak * 0.45f);
                 if (oldY >= lip || y < lip || (hit != null && bank.Edge.Top >= hit.Edge.Top))
@@ -766,14 +800,16 @@ namespace Frostlight
             }
         }
 
-        private void DrawBanks(Graphics graphics, float delta, float scale)
+        private void DrawBanks(Graphics graphics, float delta, float scale, int workTop)
         {
             emptyBanks.Clear();
             foreach (KeyValuePair<Rectangle, Snowbank> pair in banks)
             {
                 Snowbank bank = pair.Value;
                 bank.Melt(delta, scale);
-                bank.Paint(graphics, bankPath, snowShadow);
+                float inset = pair.Key.Top <= workTop + 2
+                    ? Math.Max(0f, workTop - pair.Key.Top + Math.Min(bank.Peak, 5f * scale)) : 0f;
+                bank.Paint(graphics, bankPath, snowShadow, inset);
                 if (!bank.Active && bank.Peak < 0.18f)
                     emptyBanks.Add(pair.Key);
             }

@@ -109,6 +109,7 @@ namespace Frostlight
         private float sleighAge;
         private int sleighDirection;
         private float nextSanta = 12f;
+        private bool welcomeSleigh = true;
         private float countdownPreview = -1;
         private float fireworksAge = -1;
         private int lastNewYear;
@@ -127,7 +128,7 @@ namespace Frostlight
             Point cursor, float delta, float scale, bool decorations, bool lights, bool pet,
             bool surprises, bool autoPlow, float bankPeak, Action<float, float> clearSnow, DateTime now,
             bool warmLights = false, IList<Rectangle> ledges = null,
-            Rectangle? villageEdge = null, float villageScale = 0)
+            Rectangle? villageEdge = null, float villageScale = 0, bool lightLeft = false, bool lightRight = false)
         {
             if (size.Width < 2 || size.Height < 2)
                 return;
@@ -147,7 +148,8 @@ namespace Frostlight
 
             Rectangle treeEdge = villageEdge ?? desktopEdge;
             float figureScale = villageScale > 0 ? villageScale : scale;
-            lightString.Render(g, size, usable, cursor, motionX, motionY, scale, elapsed, delta, lights, warmLights);
+            lightString.Render(g, size, usable, cursor, motionX, motionY, scale, elapsed, delta, lights, warmLights,
+                lightLeft, lightRight);
             UpdateTree(g, treeEdge, cursor, motionX, motionY, figureScale, delta, decorations && lights);
             UpdatePlow(g, size, usable, desktopEdge, scale, delta, autoPlow, bankPeak, clearSnow);
             if (pet)
@@ -637,10 +639,11 @@ namespace Frostlight
 
         private void UpdateSleigh(Graphics g, Rectangle work, float scale, float delta, bool surprises, DateTime now)
         {
-            bool christmastime = surprises && now.Month == 12 && (now.Day == 24 || now.Day == 25);
-            if (christmastime)
+            bool christmastime = now.Month == 12 && (now.Day == 24 || now.Day == 25);
+            bool automatic = surprises && (welcomeSleigh || christmastime);
+            if (automatic && !sleighFlying && work.Width > 100)
                 nextSanta -= delta;
-            if (santaRequested || (!sleighFlying && christmastime && nextSanta <= 0))
+            if (santaRequested || (automatic && nextSanta <= 0))
             {
                 if (!sleighFlying && work.Width > 100)
                 {
@@ -654,8 +657,9 @@ namespace Frostlight
                     sleighSpeed = Between(250f, 330f) * sleighScale;
                     sleighAge = 0;
                     sleighFlying = true;
+                    welcomeSleigh = false;
+                    nextSanta = 100;
                 }
-                nextSanta = 100;
                 santaRequested = false;
             }
 

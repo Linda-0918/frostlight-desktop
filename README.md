@@ -14,10 +14,11 @@
 ## 玩法和壁纸
 
 - 快速甩动窗口会让积雪滑落。鼠标掠过彩灯或松树时，它们会跟着晃动。
-- 在「节日互动」里可以放出松鼠、预览圣诞雪橇、撒落礼物、切换暖白灯或派出铲雪车。首次运行以雪和灯为主，也可以从托盘打开原有的冬日摆件、小企鹅、姜饼人和小麋鹿。升级会读取你已保存的开关。
-- 「更多节日彩蛋」里可以预览北极光、流星、狂风、招手的雪人、砸向玻璃的雪球和烟火。边缘霜花出现后，移动指针就能擦出一道痕迹。高速雪橇会来回跑三趟，扫掉碰到的窗沿和屏幕底部积雪。
+- 首次运行默认大雪，显示节日摆件和雪人。灯串默认挂在顶部，可在「节日互动 → 灯串位置」分别打开左右灯串。升级会读取你已保存的开关。
+- 右键点击托盘雪花图标，可直接选「圣诞雪橇起飞」或「让雪人挥手」。开启节日彩蛋时，启动后约 12 秒会自动放出一次圣诞雪橇。
+- 「更多节日彩蛋」里可以预览北极光、流星、狂风、砸向玻璃的雪球和烟火。霜花会在各显示器的边缘长出，可以用鼠标分别擦掉。高速雪橇会来回跑三趟，扫掉碰到的窗沿和屏幕底部积雪。
 - 「雪量」菜单里的「只在窗口背后飘雪」会把飘动的雪花藏到窗口后面，窗沿仍然会积雪。启动时使用你原有的壁纸，只有主动应用照片时才会更换。
-- 选择「开始玩雪」，沿窗沿或屏幕下方拖动滚雪球。拖起现成的雪球可以抛出去，叠好三个就能堆成雪人。点雪人可取名和换装。按 Esc 或切换到另一个窗口即可退出玩雪。
+- 选择「用鼠标堆雪人」，多屏时可选择在哪块屏幕玩。沿窗沿或屏幕下方按住拖动，拖得越远雪球越大。三个雪球会按滚出的大小叠成雪人。点雪人可取名和换装，按 Esc 退出。
 - 在「雪景壁纸」里预览并应用三张真实照片，也可以恢复之前的桌面图片。保持解压后的 `assets/wallpapers` 文件夹与程序一同使用。景深效果能让远处的雪从照片里的树或屋檐后面飘过。[照片来源与授权](assets/wallpapers/CREDITS.md)
 
 壁纸恢复支持 Windows 的单张图片和纯色背景。使用 Windows 聚焦或幻灯片时，仍可在 Frostlight 中预览照片。
@@ -32,7 +33,7 @@ Frostlight Desktop brings Griswold's classic glass bulbs, layered snowfall, and 
 
 Download the Windows x64 ZIP from **Releases**, extract it, and run `FrostlightDesktop.exe`. Keep the supplied `assets/wallpapers` folder beside the executable. Windows 10 22H2 and Windows 11 x64 are supported. To build from source on 64-bit Windows, clone this repository with Git and run `./build.ps1` in a PowerShell session that allows local scripts. [Latest release](https://github.com/Linda-0918/frostlight-desktop/releases/latest)
 
-Use the tray menu to let the squirrel out, preview the sleigh, or drop presents onto windows. **More surprises** includes wipeable frost, aurora, a shooting star, a gust of wind, a waving snowman, a snowball against the glass, fireworks, and a greased sled that clears snow over three passes. Choose **Snow behind windows** to keep falling flakes off your app windows. **Play in the snow** lets you build and dress a snowman. Use **Snow wallpapers** to preview, apply, or restore desktop pictures. [Wallpaper credits](assets/wallpapers/CREDITS.md)
+New installations start with heavy snow, ornaments, and lights across the top. Use **Light positions** to enable either side. The tray menu opens **Fly Santa’s sleigh** and **Make the snowman wave** directly. Choose **Build a snowman with the mouse**, select a display, and drag along the bottom or a window ledge to roll a ball. Longer drags make larger balls, and each ball retains its size in the stack. Press Esc to exit. **More surprises** includes wipeable frost on all displays, aurora, shooting stars, gusts, snowballs, fireworks, and the greased sled. Use **Snow wallpapers** to preview, apply, or restore desktop pictures. [Wallpaper credits](assets/wallpapers/CREDITS.md)
 
 Wallpaper restore supports Windows Picture and Solid colour backgrounds. You can preview Frostlight photos while using Spotlight or Slideshow.
 

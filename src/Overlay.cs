@@ -71,6 +71,11 @@ namespace Frostlight
         internal void RequestSurprise(WinterSurprise effect) { scene.RequestSurprise(effect); }
         internal List<Rectangle> Occlusions { get { return occlusions; } }
         internal event Action PlayEnded;
+        internal event Action AutomaticFrostRequested
+        {
+            add { scene.AutomaticFrostRequested += value; }
+            remove { scene.AutomaticFrostRequested -= value; }
+        }
 
         internal void SetDesktop(IList<WindowLedge> localLedges, Rectangle localWorkArea)
         {

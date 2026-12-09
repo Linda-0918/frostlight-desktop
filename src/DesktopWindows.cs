@@ -34,6 +34,7 @@ namespace Frostlight
         private const int MinimumWindowHeight = 24;
         private const int MinimumFullscreenOverlap = 24;
         private const int FullscreenTolerance = 2;
+        private const uint NearestMonitor = 2;
 
         internal static List<Rectangle> GetLedges(Rectangle screenBounds, int processId)
         {
@@ -74,11 +75,14 @@ namespace Frostlight
                 if (ownerProcess == unchecked((uint)processId))
                     return true;
 
-                // A window extending above a monitor has no visible top edge on it.
-                if (bounds.Top >= screenBounds.Top && bounds.Height >= MinimumWindowHeight)
+                int top = bounds.Top;
+                // Some maximized frames include invisible borders beyond their own display.
+                if (top < screenBounds.Top && IsZoomed(window) && IsOnMonitor(window, screenBounds))
+                    top = screenBounds.Top;
+                if (top >= screenBounds.Top && bounds.Height >= MinimumWindowHeight)
                 {
                     ledges.Clear();
-                    ledges.Add(new Rectangle(clipped.Left, bounds.Top, clipped.Width, 1));
+                    ledges.Add(new Rectangle(clipped.Left, top, clipped.Width, 1));
                     foreach (Rectangle higherWindow in higherWindows)
                         SubtractCoveredSpans(ledges, higherWindow);
 
@@ -104,6 +108,15 @@ namespace Frostlight
         internal static bool IsHiddenOrMinimized(IntPtr window)
         {
             return !IsWindowVisible(window) || IsIconic(window);
+        }
+
+        private static bool IsOnMonitor(IntPtr window, Rectangle screenBounds)
+        {
+            var screen = new NativeRectangle
+            {
+                Left = screenBounds.Left, Top = screenBounds.Top, Right = screenBounds.Right, Bottom = screenBounds.Bottom
+            };
+            return MonitorFromWindow(window, NearestMonitor) == MonitorFromRect(ref screen, NearestMonitor);
         }
 
         internal static bool IsFullscreen(Rectangle screenBounds, int processId)
@@ -239,6 +252,12 @@ namespace Frostlight
 
         [DllImport("user32.dll")]
         private static extern bool IsZoomed(IntPtr window);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr MonitorFromWindow(IntPtr window, uint flags);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr MonitorFromRect(ref NativeRectangle rectangle, uint flags);
 
         [DllImport("user32.dll")]
         private static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
