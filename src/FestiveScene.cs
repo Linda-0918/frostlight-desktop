@@ -27,14 +27,23 @@ namespace Frostlight
             internal float Life;
         }
 
+        private struct Present
+        {
+            internal float X, Y, Dx, Dy, Rotation, Spin, Scale, Delay, Life;
+            internal int Style;
+            internal bool Resting;
+        }
+
+        private struct SleighSpark
+        {
+            internal float X, Y, Dx, Dy, Life, Duration, Size;
+            internal Color Tint;
+        }
+
         private static readonly Color[] Lights = {
             Color.FromArgb(255, 210, 96), Color.FromArgb(76, 239, 169),
             Color.FromArgb(255, 99, 139), Color.FromArgb(132, 179, 255),
             Color.FromArgb(255, 231, 168)
-        };
-        private static readonly Color[] WarmLights = {
-            Color.FromArgb(255, 216, 151), Color.FromArgb(255, 239, 199),
-            Color.FromArgb(255, 202, 131), Color.FromArgb(255, 229, 172)
         };
 
         private static readonly Color Ink = Color.FromArgb(24, 43, 78);
@@ -52,18 +61,20 @@ namespace Frostlight
         private readonly GraphicsPath path = new GraphicsPath();
         private readonly Font countdownFont = new Font("Segoe UI", 20, FontStyle.Bold, GraphicsUnit.Pixel);
         private readonly Font captionFont = new Font("Microsoft YaHei UI", 11, FontStyle.Bold, GraphicsUnit.Pixel);
+        private readonly LightString lightString = new LightString();
         private readonly StringFormat centered = new StringFormat { Alignment = StringAlignment.Center };
         private readonly bool chinese = CultureInfo.CurrentUICulture.TwoLetterISOLanguageName == "zh";
         private readonly Random random = new Random();
         private readonly List<Powder> treePowder = new List<Powder>(48);
         private readonly List<Powder> plowPowder = new List<Powder>(64);
-        private readonly List<Powder> gifts = new List<Powder>(14);
+        private readonly List<Present> gifts = new List<Present>(16);
+        private readonly List<SleighSpark> sleighDust = new List<SleighSpark>(165);
+        internal readonly GriswoldProps Props = new GriswoldProps();
+        private readonly GriswoldSnowSurprises snowSurprises = new GriswoldSnowSurprises();
         private readonly List<Footprint> footprints = new List<Footprint>(16);
 
         private float elapsed;
         private Point lastPointer = new Point(-1, -1);
-        private float lightSway;
-        private float lightVelocity;
         private float treeSway;
         private float treeVelocity;
         private float treeBurstCooldown;
@@ -86,10 +97,18 @@ namespace Frostlight
         private float nextLedgeVisit = 4.5f;
         private float stepDistance;
         private bool santaRequested;
+        private bool presentsRequested;
         private bool sleighFlying;
         private float sleighPosition;
+        private float sleighStart;
+        private float sleighTravel;
+        private float sleighBaseY;
+        private float sleighAmplitude;
+        private float sleighSpeed;
+        private float sleighScale;
+        private float sleighAge;
+        private int sleighDirection;
         private float nextSanta = 12f;
-        private float nextGift;
         private float countdownPreview = -1;
         private float fireworksAge = -1;
         private int lastNewYear;
@@ -98,7 +117,11 @@ namespace Frostlight
 
         internal void RequestPlow() { plowRequested = true; }
         internal void RequestSanta() { santaRequested = true; }
+        internal void RequestPresents() { presentsRequested = true; }
+        internal void RequestSnowman() { snowSurprises.RequestSnowman(); }
+        internal void RequestSnowball() { snowSurprises.RequestSnowball(); }
         internal void RequestCountdown() { countdownPreview = 10f; }
+        internal void RequestFireworks() { fireworksAge = 0; }
 
         internal void Render(Graphics g, Size size, Rectangle desktopEdge, Rectangle workArea,
             Point cursor, float delta, float scale, bool decorations, bool lights, bool pet,
@@ -124,7 +147,7 @@ namespace Frostlight
 
             Rectangle treeEdge = villageEdge ?? desktopEdge;
             float figureScale = villageScale > 0 ? villageScale : scale;
-            UpdateLights(g, usable, cursor, motionX, motionY, scale, delta, lights, warmLights);
+            lightString.Render(g, size, usable, cursor, motionX, motionY, scale, elapsed, delta, lights, warmLights);
             UpdateTree(g, treeEdge, cursor, motionX, motionY, figureScale, delta, decorations && lights);
             UpdatePlow(g, size, usable, desktopEdge, scale, delta, autoPlow, bankPeak, clearSnow);
             if (pet)
@@ -135,48 +158,9 @@ namespace Frostlight
                 penguinRoute = PenguinRoute.Ground;
             }
             UpdateSleigh(g, usable, scale, delta, surprises, now);
+            UpdatePresents(g, usable, desktopEdge, ledges, scale, delta);
+            snowSurprises.Render(g, usable, desktopEdge, scale, delta, Props);
             UpdateNewYear(g, usable, scale, delta, surprises, now);
-        }
-
-        private void UpdateLights(Graphics g, Rectangle work, Point cursor, float dx, float dy,
-            float scale, float delta, bool enabled, bool warm)
-        {
-            if (!enabled || work.Width < 80)
-                return;
-
-            float y = work.Top + 8 * scale;
-            float sag = 20 * scale;
-            float left = work.Left + 6 * scale;
-            float width = work.Width - 12 * scale;
-            int spans = Math.Max(1, Math.Min(16, (int)Math.Round(width / (154 * scale))));
-            float span = width / spans;
-            Color[] palette = warm ? WarmLights : Lights;
-            if (cursor.X >= left && cursor.X < left + width && cursor.Y > y - 14 * scale && cursor.Y < y + sag + 18 * scale)
-                lightVelocity += Clamp((dx + 0.4f * dy) * 0.4f, -9, 9);
-            Spring(ref lightSway, ref lightVelocity, 14, 4.4f, 10 * scale, delta);
-            for (int i = 0; i < spans; i++)
-            {
-                float a = left + span * i;
-                float sway = lightSway * (float)Math.Sin(i * 0.52 + 1.2);
-                pen.Color = Color.FromArgb(194, Forest);
-                pen.Width = 1.25f * scale;
-                g.DrawBezier(pen, a, y, a + span / 3 + sway, y + sag,
-                    a + 2 * span / 3 + sway, y + sag, a + span, y);
-                for (int bulb = 0; bulb < 5; bulb++)
-                {
-                    float t = (1 + bulb * 2) / 10f;
-                    float arc = 3 * t * (1 - t);
-                    float x = a + span * t + arc * sway;
-                    float v = y + arc * sag;
-                    Color color = palette[(i * 2 + bulb) % palette.Length];
-                    float glow = 0.84f + 0.14f * (float)Math.Sin(elapsed * 1.35 + i * 0.72 + bulb * 0.85);
-                    Ellipse(g, Color.FromArgb((int)(38 * glow), color), x - 7 * scale, v - 3 * scale, 14 * scale, 16 * scale);
-                    Ellipse(g, Color.FromArgb((int)(84 * glow), color), x - 5.4f * scale, v - 0.5f * scale, 10.8f * scale, 11 * scale);
-                    Rect(g, Forest, x - 2 * scale, v - 0.7f * scale, 4 * scale, 2.7f * scale);
-                    Ellipse(g, Color.FromArgb((int)(255 * glow), color), x - 2.8f * scale, v + 1.5f * scale, 5.6f * scale, 6.8f * scale);
-                    Ellipse(g, Color.FromArgb((int)(183 * glow), Cream), x - 1.2f * scale, v + 2.0f * scale, 1.4f * scale, 2.1f * scale);
-                }
-            }
         }
 
         private void UpdateTree(Graphics g, Rectangle edge, Point cursor, float dx, float dy,
@@ -658,117 +642,188 @@ namespace Frostlight
                 nextSanta -= delta;
             if (santaRequested || (!sleighFlying && christmastime && nextSanta <= 0))
             {
-                if (!sleighFlying)
+                if (!sleighFlying && work.Width > 100)
                 {
-                    sleighPosition = -182 * scale;
+                    sleighScale = scale;
+                    sleighDirection = random.NextDouble() < 0.65 ? 1 : -1;
+                    sleighStart = sleighPosition = sleighDirection > 0
+                        ? work.Left - 90 * sleighScale : work.Right + 90 * sleighScale;
+                    sleighTravel = work.Width + (180 + GriswoldProps.TrainLength) * sleighScale;
+                    sleighBaseY = work.Top + work.Height * Between(0.24f, 0.36f);
+                    sleighAmplitude = work.Height * Between(0.07f, 0.13f);
+                    sleighSpeed = Between(250f, 330f) * sleighScale;
+                    sleighAge = 0;
                     sleighFlying = true;
-                    nextGift = 1.5f;
                 }
                 nextSanta = 100;
                 santaRequested = false;
             }
 
-            float flightY = work.Top + Math.Max(67 * scale, work.Height * 0.19f);
+            DrawSleighDust(g, delta);
             if (sleighFlying)
             {
-                sleighPosition += Math.Max(150 * scale, work.Width / 10f) * delta;
-                float bob = 9 * scale * (float)Math.Sin(elapsed * 2.1f);
-                nextGift -= delta;
-                if (nextGift <= 0 && sleighPosition > 10 && sleighPosition < work.Width - 28 * scale)
-                {
-                    nextGift = 0.77f;
-                    if (gifts.Count < 14)
-                        gifts.Add(new Powder { X = work.Left + sleighPosition + 18 * scale,
-                            Y = flightY + bob + 4 * scale, Dx = 25 * scale, Dy = -24 * scale, Life = 2.15f });
-                }
-                GraphicsState state = g.Save();
-                try
-                {
-                    g.TranslateTransform(work.Left + sleighPosition, flightY + bob);
-                    g.ScaleTransform(scale, scale);
-                    DrawSleigh(g);
-                }
-                finally
-                {
-                    g.Restore(state);
-                }
-                if (sleighPosition > work.Width + 18 * scale)
+                sleighAge += delta;
+                sleighPosition += sleighSpeed * sleighDirection * delta;
+                PointF dust = GriswoldProps.SleighDustOrigin(sleighPosition, sleighStart, sleighTravel,
+                    sleighBaseY, sleighAmplitude, sleighScale, sleighDirection);
+                if (dust.X > work.Left - 40 * sleighScale && dust.X < work.Right + 40 * sleighScale)
+                    ReleaseSleighDust(dust, delta);
+                Props.DrawSanta(g, sleighPosition, sleighStart, sleighTravel, sleighBaseY, sleighAmplitude,
+                    sleighScale, sleighAge, sleighDirection);
+                if (Math.Abs(sleighPosition - sleighStart) >= sleighTravel)
                     sleighFlying = false;
+            }
+        }
+
+        private void ReleaseSleighDust(PointF position, float delta)
+        {
+            float wanted = delta * 85;
+            int count = (int)wanted;
+            if (random.NextDouble() < wanted - count)
+                count++;
+            for (int i = 0; i < count && sleighDust.Count < 165; i++)
+            {
+                float life = Between(0.7f, 1.9f);
+                sleighDust.Add(new SleighSpark
+                {
+                    X = position.X + Between(-10, 10) * sleighScale,
+                    Y = position.Y + Between(-14, 14) * sleighScale,
+                    Dx = -sleighDirection * Between(20, 90) * sleighScale,
+                    Dy = Between(-20, 34) * sleighScale,
+                    Tint = random.NextDouble() < 0.7 ? Color.FromArgb(255, 209, 92) : Color.FromArgb(255, 247, 230),
+                    Size = Between(2.5f, 6.5f) * sleighScale,
+                    Duration = life,
+                    Life = life
+                });
+            }
+        }
+
+        private void DrawSleighDust(Graphics g, float delta)
+        {
+            float drag = (float)Math.Exp(-0.9f * delta);
+            for (int i = sleighDust.Count - 1; i >= 0; i--)
+            {
+                SleighSpark spark = sleighDust[i];
+                spark.Life -= delta;
+                if (spark.Life <= 0)
+                {
+                    sleighDust.RemoveAt(i);
+                    continue;
+                }
+                spark.Dx *= drag;
+                spark.Dy = spark.Dy * drag + 46 * sleighScale * delta;
+                spark.X += spark.Dx * delta;
+                spark.Y += spark.Dy * delta;
+                sleighDust[i] = spark;
+                float life = spark.Life / spark.Duration;
+                float length = spark.Size * (0.35f + 0.65f * life);
+                Color glow = Color.FromArgb((int)(225 * life * life), spark.Tint);
+                if (length < 3)
+                    Ellipse(g, glow, spark.X - length / 2, spark.Y - length / 2, length, length);
+                else
+                {
+                    Line(g, glow, length * 0.19f, spark.X - length / 2, spark.Y, spark.X + length / 2, spark.Y);
+                    Line(g, glow, length * 0.19f, spark.X, spark.Y - length / 2, spark.X, spark.Y + length / 2);
+                }
+            }
+        }
+
+        private void UpdatePresents(Graphics g, Rectangle work, Rectangle ground, IList<Rectangle> ledges,
+            float scale, float delta)
+        {
+            if (presentsRequested)
+            {
+                presentsRequested = false;
+                int count = Math.Min(16 - gifts.Count, random.Next(6, 11));
+                for (int index = 0; index < count; index++)
+                {
+                    gifts.Add(new Present
+                    {
+                        X = work.Left + work.Width * Between(0.08f, 0.92f),
+                        Y = work.Top - 30 * scale,
+                        Dx = Between(-50, 50) * scale,
+                        Dy = Between(40, 120) * scale,
+                        Rotation = Between(-0.6f, 0.6f),
+                        Spin = Between(-3.2f, 3.2f),
+                        Scale = Between(0.95f, 1.35f) * scale,
+                        Style = random.Next(3),
+                        Delay = index * Between(0.18f, 0.5f),
+                        Life = Between(13, 18)
+                    });
+                }
             }
 
             for (int i = gifts.Count - 1; i >= 0; i--)
             {
-                Powder gift = gifts[i];
-                gift.X += gift.Dx * delta;
-                gift.Y += gift.Dy * delta;
-                gift.Dy += 77 * scale * delta;
-                gift.Life -= delta;
-                if (gift.Life <= 0 || gift.Y > work.Bottom - 8 * scale)
+                Present gift = gifts[i];
+                if (gift.Delay > 0)
+                {
+                    gift.Delay -= delta;
+                    gifts[i] = gift;
+                    continue;
+                }
+                if ((gift.Life -= delta) <= 0)
                 {
                     gifts.RemoveAt(i);
                     continue;
                 }
+
+                float floor = ground.Top > work.Top && ground.Top < work.Bottom ? ground.Top : work.Bottom;
+                float half = GriswoldProps.PresentHalfHeight * gift.Scale;
+                float bottom = gift.Y + half;
+                if (gift.Resting)
+                {
+                    float support = PresentSurface(ledges, gift.X, bottom - 5 * scale, bottom + 5 * scale, floor);
+                    if (float.IsNaN(support))
+                    {
+                        gift.Resting = false;
+                        gift.Spin = Between(-2, 2);
+                    }
+                    else
+                        gift.Y = support - half;
+                    gift.Rotation *= Math.Max(1 - delta * 8, 0);
+                }
+                else
+                {
+                    gift.Dy = Math.Min(gift.Dy + 760 * scale * delta, 900 * scale);
+                    gift.Dx *= Math.Max(1 - delta * 0.6f, 0);
+                    gift.X += gift.Dx * delta;
+                    gift.Y += gift.Dy * delta;
+                    gift.Rotation += gift.Spin * delta;
+                    float support = gift.Dy > 0
+                        ? PresentSurface(ledges, gift.X, bottom, gift.Y + half, floor) : float.NaN;
+                    if (!float.IsNaN(support))
+                    {
+                        gift.Y = support - half;
+                        if (gift.Dy < 130 * scale)
+                        {
+                            gift.Resting = true;
+                            gift.Dy = gift.Dx = 0;
+                        }
+                        else
+                        {
+                            gift.Dy *= -0.36f;
+                            gift.Dx *= 0.6f;
+                            gift.Spin *= 0.4f;
+                        }
+                    }
+                }
                 gifts[i] = gift;
-                int alpha = (int)Math.Min(225, gift.Life * 172);
-                int style = i % Lights.Length;
-                Color paper = Color.FromArgb(alpha, Lights[style]);
-                Color trim = Color.FromArgb(alpha, style == 2 ? Cream : Ink);
-                float x = gift.X, y = gift.Y;
-                Rounded(g, paper, x - 5 * scale, y - 4 * scale, 10 * scale, 9 * scale, 1.3f * scale);
-                Line(g, trim, 1.4f * scale, x, y - 5 * scale, x, y + 5 * scale);
-                Line(g, trim, 1.4f * scale, x - 4.5f * scale, y, x + 4.5f * scale, y);
+                Props.DrawPresent(g, gift.X, gift.Y, gift.Scale, gift.Rotation, gift.Style, Math.Min(1f, gift.Life * 4));
             }
         }
 
-        private void DrawSleigh(Graphics g)
+        private static float PresentSurface(IList<Rectangle> ledges, float x, float from, float to, float floor)
         {
-            for (int i = 0; i < 5; i++)
-            {
-                float x = -11 - 9 * i;
-                float y = 2 + 4f * (float)Math.Sin(elapsed * 3.4f + i * 1.2f);
-                Ellipse(g, Color.FromArgb(155 - 23 * i, Gold), x, y, 3, 3);
-            }
-            Ellipse(g, Forest, 3, -31, 32, 31);
-            Rounded(g, BerryShadow, 24, -23, 19, 23, 6);
-            Ellipse(g, Color.FromArgb(255, 212, 173), 27, -33, 14, 14);
-            Ellipse(g, Cream, 32, -28, 13, 11);
-            Polygon(g, Ribbon, new PointF(26, -31), new PointF(26, -40),
-                new PointF(44, -36), new PointF(41, -30));
-            Line(g, Cream, 3f, 26, -31, 41, -31);
-            Ellipse(g, Cream, 42, -38, 4.5f, 4.5f);
-            Line(g, Ribbon, 5, 39, -20, 48, -28);
-            Ellipse(g, Cream, 46, -32, 5, 5);
-
-            Polygon(g, Ribbon, new PointF(2, -14), new PointF(24, -12), new PointF(52, -14),
-                new PointF(57, -22), new PointF(57, -6), new PointF(44, 1), new PointF(10, 2));
-            Line(g, Gold, 2.1f, 6, -12, 51, -12);
-            Line(g, Gold, 1.7f, 15, 1, 18, 7);
-            Line(g, Gold, 1.7f, 44, 1, 41, 7);
-            Line(g, Gold, 2.2f, 3, 7, 49, 7);
-            Line(g, Gold, 2.2f, 49, 7, 56, 3);
-            Line(g, Gold, 0.9f, 42, -23, 92, -8);
-            Line(g, Gold, 0.9f, 88, -10, 143, -8);
-            DrawDeer(g, 81, -4, elapsed * 13);
-            DrawDeer(g, 132, -5.5f, elapsed * 13 + 1.8f);
+            float surface = floor <= to ? floor : float.PositiveInfinity;
+            if (ledges != null)
+                foreach (Rectangle ledge in ledges)
+                    if (x >= ledge.Left && x < ledge.Right && ledge.Top >= from && ledge.Top <= to && ledge.Top < surface)
+                        surface = ledge.Top;
+            return float.IsPositiveInfinity(surface) ? float.NaN : surface;
         }
 
-        private void DrawDeer(Graphics g, float x, float y, float gait)
-        {
-            Color fur = Color.FromArgb(204, 133, 82);
-            Color antler = Color.FromArgb(255, 204, 145);
-            float leg = 4 * (float)Math.Sin(gait);
-            Ellipse(g, fur, x - 10, y - 12, 28, 13);
-            Ellipse(g, fur, x + 10, y - 15, 17, 9);
-            Rounded(g, fur, x + 14, y - 13, 7, 12, 2);
-            Line(g, fur, 2.5f, x - 5, y - 4, x - 8 - leg, y + 5);
-            Line(g, fur, 2.5f, x + 13, y - 4, x + 14 + leg, y + 5);
-            Line(g, antler, 1.6f, x + 18, y - 13, x + 13, y - 24);
-            Line(g, antler, 1.5f, x + 14, y - 21, x + 9, y - 25);
-            Line(g, antler, 1.4f, x + 15, y - 20, x + 18, y - 25);
-            Line(g, Ribbon, 2, x + 14, y - 11, x + 18, y - 5);
-            Ellipse(g, Ink, x + 21, y - 11.5f, 2, 2);
-            Ellipse(g, Color.FromArgb(255, 113, 119), x + 25, y - 10, 3, 3);
-        }
+        private float Between(float low, float high) { return low + (high - low) * (float)random.NextDouble(); }
 
         private void UpdateNewYear(Graphics g, Rectangle work, float scale, float delta, bool surprises, DateTime now)
         {
@@ -936,6 +991,8 @@ namespace Frostlight
 
         public void Dispose()
         {
+            Props.Dispose();
+            lightString.Dispose();
             centered.Dispose();
             captionFont.Dispose();
             countdownFont.Dispose();

@@ -68,12 +68,14 @@ namespace Frostlight
 
         internal bool Playing { get { return play.Active; } }
         internal FestiveScene Festive { get { return scene.Festive; } }
+        internal void RequestSurprise(WinterSurprise effect) { scene.RequestSurprise(effect); }
         internal List<Rectangle> Occlusions { get { return occlusions; } }
         internal event Action PlayEnded;
 
         internal void SetDesktop(IList<WindowLedge> localLedges, Rectangle localWorkArea)
         {
             scene.UpdateWindows(localLedges);
+            scene.SetSnowOcclusions(occlusions);
             ledges.Clear();
             foreach (WindowLedge ledge in localLedges)
                 ledges.Add(ledge.Edge);

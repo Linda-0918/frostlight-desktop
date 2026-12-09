@@ -11,8 +11,8 @@ using System.Windows.Forms;
 
 [assembly: AssemblyTitle("Frostlight Desktop")]
 [assembly: AssemblyDescription("Desktop snowfall and winter decorations for Windows")]
-[assembly: AssemblyVersion("1.1.0.0")]
-[assembly: AssemblyFileVersion("1.1.0.0")]
+[assembly: AssemblyVersion("1.2.0.0")]
+[assembly: AssemblyFileVersion("1.2.0.0")]
 
 namespace Frostlight
 {
@@ -48,10 +48,11 @@ namespace Frostlight
     {
         internal bool Lights = true;
         internal bool WarmLights;
-        internal bool Pet = true;
-        internal bool Characters = true;
+        internal bool Pet;
+        internal bool Characters;
         internal bool Surprises = true;
         internal bool AutoPlow = true;
+        internal bool BehindWindows;
     }
 
     internal sealed class SnowApp : ApplicationContext
@@ -67,7 +68,9 @@ namespace Frostlight
         }
 
         private readonly Dictionary<string, Display> displays = new Dictionary<string, Display>();
-        private readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer { Interval = 40 };
+        private const int AcFrameInterval = 33;
+        private const int BatteryFrameInterval = 50;
+        private readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer { Interval = AcFrameInterval };
         private readonly Stopwatch clock = Stopwatch.StartNew();
         private readonly int processId;
         private readonly NotifyIcon tray;
@@ -84,7 +87,7 @@ namespace Frostlight
             "Frostlight Desktop", "settings.txt");
         private readonly bool chinese = CultureInfo.CurrentUICulture.TwoLetterISOLanguageName == "zh";
         private bool paused;
-        private bool decorations = true;
+        private bool decorations;
         private bool wallpaperDepth = true;
         private bool galleryOpen;
         private int density = 2;
@@ -107,6 +110,9 @@ namespace Frostlight
             AddDensity(densityMenu, 1, T("小雪", "Light"));
             AddDensity(densityMenu, 2, T("中雪", "Medium"));
             AddDensity(densityMenu, 3, T("大雪", "Heavy"));
+            densityMenu.DropDownItems.Add(new ToolStripSeparator());
+            densityMenu.DropDownItems.Add(EffectToggle(T("只在窗口背后飘雪", "Snow behind windows"),
+                festive.BehindWindows, delegate(bool value) { festive.BehindWindows = value; }));
             decorationsItem = new ToolStripMenuItem(T("节日摆件", "Holiday decorations"), null,
                 delegate {
                     decorations = !decorations;
@@ -133,6 +139,10 @@ namespace Frostlight
                 delegate { RunEffect(delegate(FestiveScene scene) { scene.RequestPlow(); }); }));
             effects.DropDownItems.Add(new ToolStripMenuItem(T("预览圣诞雪橇", "Preview Santa's sleigh"), null,
                 delegate { RunEffect(delegate(FestiveScene scene) { scene.RequestSanta(); }); }));
+            effects.DropDownItems.Add(new ToolStripMenuItem(T("放出小松鼠", "Let the squirrel out"), null,
+                delegate { RunSurprise(WinterSurprise.Squirrel); }));
+            effects.DropDownItems.Add(new ToolStripMenuItem(T("飘落礼物", "Drop holiday presents"), null,
+                delegate { RunEffect(delegate(FestiveScene scene) { scene.RequestPresents(); }); }));
             effects.DropDownItems.Add(new ToolStripMenuItem(T("预览跨年倒数", "Preview New Year countdown"), null,
                 delegate { RunEffect(delegate(FestiveScene scene) { scene.RequestCountdown(); }); }));
             effects.DropDownItems.Add(new ToolStripSeparator());
@@ -140,6 +150,16 @@ namespace Frostlight
                 delegate(bool value) { festive.WarmLights = value; }));
             effects.DropDownItems.Add(EffectToggle(T("姜饼人与小麋鹿", "Gingerbread and reindeer"), festive.Characters,
                 delegate(bool value) { festive.Characters = value; }));
+            var moreSurprises = new ToolStripMenuItem(T("更多节日彩蛋", "More surprises"));
+            AddSurprise(moreSurprises, T("可擦霜花", "Wipeable frost"), WinterSurprise.Frost);
+            AddSurprise(moreSurprises, T("北极光", "Northern lights"), WinterSurprise.Aurora);
+            AddSurprise(moreSurprises, T("流星", "Shooting star"), WinterSurprise.Meteor);
+            AddSurprise(moreSurprises, T("一阵狂风", "Gust of wind"), WinterSurprise.Gust);
+            AddSurprise(moreSurprises, T("雪人打招呼", "Waving snowman"), WinterSurprise.Snowman);
+            AddSurprise(moreSurprises, T("雪球砸向玻璃", "Snowball to the glass"), WinterSurprise.Snowball);
+            AddSurprise(moreSurprises, T("新年烟火", "New Year fireworks"), WinterSurprise.Fireworks);
+            AddSurprise(moreSurprises, T("高速雪橇（三趟）", "Greased sled (three passes)"), WinterSurprise.Sled);
+            effects.DropDownItems.Add(moreSurprises);
             menu.Items.Add(effects);
             var backgrounds = new ToolStripMenuItem(T("雪景壁纸", "Snow wallpapers"));
             backgrounds.DropDownItems.Add(new ToolStripMenuItem(T("预览、更换或恢复壁纸…", "Preview, apply or restore…"), null,
@@ -221,6 +241,28 @@ namespace Frostlight
                 request(display.Layer.Festive);
         }
 
+        private void AddSurprise(ToolStripMenuItem parent, string title, WinterSurprise effect)
+        {
+            parent.DropDownItems.Add(new ToolStripMenuItem(title, null, delegate { RunSurprise(effect); }));
+        }
+
+        private void RunSurprise(WinterSurprise effect)
+        {
+            if (paused) SetPaused(false);
+            if (displays.Count == 0) RefreshDisplays();
+            Display target = null;
+            Point cursor = Cursor.Position;
+            foreach (Display display in displays.Values)
+            {
+                if (display.Fullscreen) continue;
+                if (target == null) target = display;
+                if (!display.Bounds.Contains(cursor)) continue;
+                target = display;
+                break;
+            }
+            if (target != null) target.Layer.RequestSurprise(effect);
+        }
+
         private void AddDensity(ToolStripMenuItem parent, int amount, string title)
         {
             var item = new ToolStripMenuItem(title, null, delegate {
@@ -279,9 +321,12 @@ namespace Frostlight
                     display.Fullscreen = DesktopWindows.IsFullscreen(display.Bounds, processId);
                 fullscreenRefresh = now + 160;
             }
-            if (wallpaperDepth && now >= wallpaperRefresh)
+            if (now >= wallpaperRefresh)
             {
-                wallpapers.Refresh();
+                int interval = SystemInformation.PowerStatus.PowerLineStatus == PowerLineStatus.Offline
+                    ? BatteryFrameInterval : AcFrameInterval;
+                if (timer.Interval != interval) timer.Interval = interval;
+                if (wallpaperDepth) wallpapers.Refresh();
                 wallpaperRefresh = now + 2200;
             }
 
@@ -367,6 +412,7 @@ namespace Frostlight
                 wallpaperDepth = ReadFlag(lines, 6, wallpaperDepth);
                 festive.WarmLights = ReadFlag(lines, 7, festive.WarmLights);
                 festive.Characters = ReadFlag(lines, 8, festive.Characters);
+                festive.BehindWindows = ReadFlag(lines, 9, festive.BehindWindows);
             }
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
@@ -388,7 +434,7 @@ namespace Frostlight
                     density.ToString(CultureInfo.InvariantCulture), decorations.ToString(),
                     festive.Lights.ToString(), festive.Pet.ToString(), festive.Surprises.ToString(),
                     festive.AutoPlow.ToString(), wallpaperDepth.ToString(), festive.WarmLights.ToString(),
-                    festive.Characters.ToString()
+                    festive.Characters.ToString(), festive.BehindWindows.ToString()
                 });
                 if (File.Exists(settingsPath))
                     File.Replace(temporary, settingsPath, null);

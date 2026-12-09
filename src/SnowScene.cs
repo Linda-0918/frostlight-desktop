@@ -4,14 +4,25 @@ using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
+using System.Runtime.InteropServices;
 
 namespace Frostlight
 {
+    internal enum WinterSurprise
+    {
+        Squirrel, Presents, Snowman, Snowball, Aurora, Meteor, Gust, Frost, Sled, Fireworks
+    }
+
     internal sealed class SnowScene : IDisposable
     {
         private const float MaximumDensityArea = 3840f * 2160f;
         internal readonly FestiveScene Festive = new FestiveScene();
         private readonly HolidayVisitors visitors = new HolidayVisitors();
+        private readonly WindowSquirrel squirrel = new WindowSquirrel();
+        private readonly GreasedSled sled = new GreasedSled();
+        private readonly EdgeFrost edgeFrost = new EdgeFrost();
+        private readonly WinterSky sky = new WinterSky();
+        private readonly Region snowVisibility = new Region();
         private const int MaximumSnowChunks = 220;
         private readonly Random random = new Random(Guid.NewGuid().GetHashCode());
         private readonly List<Flake> flakes = new List<Flake>();
@@ -19,15 +30,14 @@ namespace Frostlight
         private readonly Dictionary<Rectangle, Snowbank> banks = new Dictionary<Rectangle, Snowbank>();
         private readonly List<Snowbank> activeBanks = new List<Snowbank>();
         private readonly List<Rectangle> emptyBanks = new List<Rectangle>();
-        private readonly SolidBrush flakeBrush = new SolidBrush(Color.White);
-        private readonly SolidBrush snowShadow = new SolidBrush(Color.FromArgb(148, 137, 189, 216));
-        private readonly SolidBrush snowFill = new SolidBrush(Color.FromArgb(232, 232, 247, 255));
+        private readonly SolidBrush snowShadow = new SolidBrush(Color.FromArgb(105, 96, 121, 158));
+        private readonly SolidBrush snowFill = new SolidBrush(Color.FromArgb(241, 244, 248, 255));
         private readonly GraphicsPath bankPath = new GraphicsPath();
-        private readonly Bitmap crystal = CreateCrystal();
+        private const int FlakeOpacityLevels = 8;
+        private const int LargestCrystalRadius = 13;
+        private readonly Bitmap[,] flakeSprites = new Bitmap[LargestCrystalRadius + 1, FlakeOpacityLevels];
+        private readonly PointF[] crystalCorners = new PointF[3];
         private readonly Bitmap tree = CreateTree();
-        private readonly Bitmap snowman = CreateSnowman();
-        private readonly Bitmap redGift = CreateGift(Color.FromArgb(232, 53, 86), Color.FromArgb(255, 210, 84));
-        private readonly Bitmap blueGift = CreateGift(Color.FromArgb(56, 134, 234), Color.FromArgb(255, 239, 181));
         private Size lastSize;
         private Point lastCursor = new Point(-1, -1);
         private Rectangle taskbarWorkArea;
@@ -35,19 +45,35 @@ namespace Frostlight
         private Matrix taskbarFrostTransform;
         private float frostDeposits;
         private float time;
+        private float nextSurprise;
         private Dictionary<IntPtr, WindowTrack> windows = new Dictionary<IntPtr, WindowTrack>();
         private long windowSample;
+
+        internal SnowScene() { nextSurprise = 90 + random.Next(71); }
+
+        private enum FlakeShape
+        {
+            Far, Mid, Near, Bokeh, Crystal
+        }
 
         private sealed class Flake
         {
             public float X;
             public float Y;
             public float Phase;
-            public float Depth;
+            public float SwayFrequency;
+            public float SwayAmount;
+            public float Wind;
+            public float Drift;
             public float Speed;
             public float Push;
             public float Lift;
-            public bool Crystal;
+            public float Radius;
+            public float Rotation;
+            public float Spin;
+            public bool LandsOnWindows;
+            public FlakeShape Shape;
+            public int OpacityLevel;
         }
 
         private sealed class WindowTrack
@@ -164,7 +190,7 @@ namespace Frostlight
                 }
             }
 
-            public void Paint(Graphics g, GraphicsPath path, Brush fill, Brush shadow)
+            public void Paint(Graphics g, GraphicsPath path, Brush shadow)
             {
                 if (Peak < 0.18f)
                     return;
@@ -172,15 +198,29 @@ namespace Frostlight
                 float right = Edge.Right;
                 outline[0] = new PointF(Edge.Left, baseline);
                 for (int i = 0; i < heights.Length; i++)
-                    outline[i + 1] = new PointF(Edge.Left + (i + 0.5f) * cellWidth, baseline - heights[i]);
+                {
+                    float previous = heights[Math.Max(0, i - 1)];
+                    float next = heights[Math.Min(heights.Length - 1, i + 1)];
+                    float smoothed = (previous + 6f * heights[i] + next) * 0.125f;
+                    outline[i + 1] = new PointF(CellCenter(i), baseline - smoothed);
+                }
                 outline[heights.Length + 1] = new PointF(right, baseline);
                 path.Reset();
                 path.AddCurve(outline, 0.36f);
                 path.CloseFigure();
-                g.TranslateTransform(0, 1.2f);
+                g.TranslateTransform(0, 0.9f);
                 g.FillPath(shadow, path);
-                g.TranslateTransform(0, -1.2f);
-                g.FillPath(fill, path);
+                g.TranslateTransform(0, -0.9f);
+                using (var drift = new LinearGradientBrush(new PointF(Edge.Left, baseline - Peak),
+                    new PointF(Edge.Left, baseline + 0.6f), Color.White, Color.FromArgb(204, 222, 245)))
+                {
+                    drift.InterpolationColors = new ColorBlend
+                    {
+                        Colors = new[] { Color.White, Color.FromArgb(242, 247, 253), Color.FromArgb(204, 222, 245) },
+                        Positions = new[] { 0f, 0.42f, 1f }
+                    };
+                    g.FillPath(drift, path);
+                }
             }
         }
 
@@ -284,6 +324,32 @@ namespace Frostlight
             });
         }
 
+        internal void RequestSquirrel() { squirrel.Request(); }
+
+        internal void RequestSurprise(WinterSurprise effect)
+        {
+            switch (effect)
+            {
+                case WinterSurprise.Squirrel: RequestSquirrel(); break;
+                case WinterSurprise.Presents: Festive.RequestPresents(); break;
+                case WinterSurprise.Snowman: Festive.RequestSnowman(); break;
+                case WinterSurprise.Snowball: Festive.RequestSnowball(); break;
+                case WinterSurprise.Fireworks: Festive.RequestFireworks(); break;
+                case WinterSurprise.Aurora: sky.RequestAurora(); break;
+                case WinterSurprise.Meteor: sky.RequestMeteor(); break;
+                case WinterSurprise.Gust: sky.RequestGust(); break;
+                case WinterSurprise.Frost: edgeFrost.Request(); break;
+                case WinterSurprise.Sled: sled.Request(); break;
+            }
+        }
+
+        internal void SetSnowOcclusions(IList<Rectangle> windowBounds)
+        {
+            snowVisibility.MakeInfinite();
+            foreach (Rectangle bounds in windowBounds)
+                snowVisibility.Exclude(bounds);
+        }
+
         public void Render(Graphics graphics, Size size, IList<Rectangle> ledges, Rectangle workArea,
             Point cursor, float elapsedSeconds, int density, bool decorations,
             FestiveOptions options = null, DateTime localTime = default(DateTime))
@@ -303,6 +369,12 @@ namespace Frostlight
             float delta = Math.Max(0, Math.Min(0.07f, elapsedSeconds));
             float scale = Math.Max(0.82f, Math.Min(1.7f, size.Height / 1000f));
             time = (time + delta) % 10000f;
+            if (options != null && options.Surprises && (nextSurprise -= delta) <= 0)
+            {
+                RequestSurprise((WinterSurprise)random.Next((int)WinterSurprise.Fireworks));
+                nextSurprise = 145 + random.Next(111);
+            }
+            sky.Advance(delta);
             Rectangle usableArea = Rectangle.Intersect(new Rectangle(Point.Empty, size), workArea);
             if (resized || usableArea != taskbarWorkArea)
                 RefreshTaskbarFrost(size, usableArea, scale);
@@ -321,6 +393,13 @@ namespace Frostlight
             {
                 if (clip != null)
                     graphics.SetClip(taskbarWorkArea, CombineMode.Intersect);
+                if (sky.Visible)
+                {
+                    GraphicsState skyClip = graphics.Save();
+                    graphics.IntersectClip(snowVisibility);
+                    sky.Render(graphics, usableArea, scale);
+                    graphics.Restore(skyClip);
+                }
                 if (decorations || (options != null && options.Characters))
                 {
                     DrawVillageBase(graphics, leftVillage, villageScale);
@@ -341,12 +420,24 @@ namespace Frostlight
                             leftVillage.Left + leftVillage.Width * 0.77f,
                             rightVillage.Left + rightVillage.Width * 0.26f);
                 }
+                squirrel.Render(graphics, desktopEdge, ledges, delta, scale,
+                    (surface, x, direction, landed) => KickWindowSnow(surface, x, direction, landed, scale));
+                sled.Render(graphics, usableArea, desktopEdge, ledges, delta, scale, ClearSurfaceSnow);
                 DrawBanks(graphics, delta, scale);
                 if (decorations)
                     DrawVillage(graphics, leftVillage, rightVillage, villageScale,
                         options == null ? 0f : Festive.TreeBend);
-                DrawFlakes(graphics, scale);
+                if (options != null && options.BehindWindows)
+                {
+                    GraphicsState snowClip = graphics.Save();
+                    graphics.IntersectClip(snowVisibility);
+                    DrawFlakes(graphics, scale);
+                    graphics.Restore(snowClip);
+                }
+                else
+                    DrawFlakes(graphics, scale);
                 DrawSnowChunks(graphics);
+                edgeFrost.Render(graphics, usableArea, cursor, delta, scale);
                 if (taskbarFrost != null)
                     DrawTaskbarFrost(graphics, delta, scale, density);
             }
@@ -355,6 +446,33 @@ namespace Frostlight
                 if (clip != null)
                     graphics.Restore(clip);
             }
+        }
+
+        private void KickWindowSnow(Rectangle surface, float x, float direction, bool landed, float scale)
+        {
+            Snowbank bank;
+            bool snowy = banks.TryGetValue(surface, out bank) && bank.Peak > 0.55f;
+            if (!landed && !snowy) return;
+            if (snowy) bank.ClearRange(x - surface.Left - 5 * scale, x - surface.Left + 5 * scale);
+            int count = landed ? 7 : 2;
+            for (int i = 0; i < count && snowChunks.Count < MaximumSnowChunks; i++)
+            {
+                snowChunks.Add(new SnowChunk {
+                    X = x + (Next() - 0.5f) * 15f * scale,
+                    Y = surface.Top - 1.5f * scale,
+                    VelocityX = (Next() * 96f - 48f - direction * 36f) * scale,
+                    VelocityY = -(34f + Next() * (landed ? 123f : 58f)) * scale,
+                    Radius = (0.65f + Next() * 1.5f) * scale,
+                    SourceTop = surface.Top
+                });
+            }
+        }
+
+        private void ClearSurfaceSnow(Rectangle surface, float start, float end)
+        {
+            Snowbank bank;
+            if (banks.TryGetValue(surface, out bank))
+                bank.ClearRange(start - surface.Left, end - surface.Left);
         }
 
         private void RefreshTaskbarFrost(Size size, Rectangle workArea, float scale)
@@ -405,7 +523,7 @@ namespace Frostlight
             }
             taskbarFrost.Melt(delta, scale);
             graphics.MultiplyTransform(taskbarFrostTransform);
-            taskbarFrost.Paint(graphics, bankPath, snowFill, snowShadow);
+            taskbarFrost.Paint(graphics, bankPath, snowShadow);
         }
 
         private static Rectangle GetDesktopEdge(Size screen, Rectangle workArea)
@@ -474,22 +592,69 @@ namespace Frostlight
 
         private void Reset(Flake flake, Size size, bool fillScreen)
         {
-            flake.X = Next() * (size.Width + 12) - 6;
-            flake.Y = fillScreen ? Next() * size.Height : -12f - Next() * 85f;
-            flake.Phase = Next() * 7f;
-            flake.Depth = Next();
-            flake.Speed = 23f + 57f * flake.Depth + Next() * 13f;
+            // Size, depth and motion profiles from Griswold's SnowSystem (MIT).
+            float depth = Next();
+            flake.LandsOnWindows = false;
+            if (depth < 0.40f)
+            {
+                flake.Shape = FlakeShape.Far;
+                flake.Radius = 1.3f * RandomBetween(0.8f, 1.5f);
+                flake.Wind = 0.55f;
+                flake.Speed = RandomBetween(26f, 44f);
+            }
+            else if (depth < 0.74f)
+            {
+                flake.Shape = FlakeShape.Mid;
+                flake.Radius = 1.2f * RandomBetween(1.3f, 2.3f);
+                flake.Wind = 0.8f;
+                flake.Speed = RandomBetween(46f, 72f);
+                flake.LandsOnWindows = Next() < 0.5f;
+            }
+            else if (depth < 0.975f)
+            {
+                float radius = RandomBetween(2f, 3.6f);
+                if (radius > 2.9f && Next() < 0.42f)
+                {
+                    flake.Shape = FlakeShape.Crystal;
+                    flake.Radius = RandomBetween(4.5f, 7.5f);
+                    flake.Speed = RandomBetween(52f, 78f);
+                }
+                else
+                {
+                    flake.Shape = FlakeShape.Near;
+                    flake.Radius = radius * 1.2f;
+                    flake.Speed = RandomBetween(74f, 118f);
+                }
+                flake.Wind = 1f;
+                flake.LandsOnWindows = true;
+            }
+            else
+            {
+                flake.Shape = FlakeShape.Bokeh;
+                flake.Radius = RandomBetween(7f, 13f);
+                flake.Wind = 1.35f;
+                flake.Speed = RandomBetween(150f, 210f);
+            }
+            flake.X = RandomBetween(-60f, size.Width + 60f);
+            flake.Y = fillScreen ? RandomBetween(-40f, size.Height) : RandomBetween(-90f, -8f);
+            flake.Phase = RandomBetween(0f, 6.283f);
+            flake.SwayFrequency = RandomBetween(0.5f, 1.6f);
+            flake.SwayAmount = RandomBetween(6f, 22f) * (flake.Shape == FlakeShape.Far ? 0.6f : 1f);
             flake.Push = 0;
             flake.Lift = 0;
-            flake.Crystal = flake.Depth > 0.48f && Next() > 0.84f;
+            flake.Drift = 0;
+            flake.Rotation = RandomBetween(0f, 6.283f);
+            flake.Spin = RandomBetween(-1.1f, 1.1f);
+            flake.OpacityLevel = Math.Min(FlakeOpacityLevels - 1, (int)(Next() * FlakeOpacityLevels));
         }
 
         private void AdvanceFlakes(Size size, Rectangle desktopEdge, Point cursor, float delta, float scale)
         {
-            float wind = 10f + 12f * (float)Math.Sin(time * 0.42f);
+            float wind = 10f + 12f * (float)Math.Sin(time * 0.42f) + sky.Wind;
             bool sweep = cursor.X >= 0 && cursor.Y >= 0 && lastCursor.X >= 0 && lastCursor.Y >= 0
                 && Math.Abs(cursor.X - lastCursor.X) + Math.Abs(cursor.Y - lastCursor.Y) > 3;
             float reach = 37f * scale;
+            float velocityEase = Math.Min(delta * 2.6f, 1f);
             foreach (Flake flake in flakes)
             {
                 if (sweep)
@@ -507,27 +672,29 @@ namespace Frostlight
 
                 float oldY = flake.Y;
                 float oldX = flake.X;
-                float sway = (float)Math.Sin(flake.Phase + time * (0.55f + flake.Depth)) * (6f + flake.Depth * 13f);
-                flake.X += (sway + wind + flake.Push) * delta * scale;
+                float sway = (float)Math.Sin(flake.Phase + time * flake.SwayFrequency) * flake.SwayAmount;
+                flake.Drift += (wind * flake.Wind + sway - flake.Drift) * velocityEase;
+                flake.X += (flake.Drift + flake.Push) * delta * scale;
                 flake.Y += (flake.Speed - flake.Lift) * delta * scale;
                 flake.Push *= Math.Max(0, 1f - 4f * delta);
                 flake.Lift *= Math.Max(0, 1f - 4.7f * delta);
+                flake.Rotation += flake.Spin * delta;
 
                 float hitX;
                 Snowbank hit = FindLanding(oldX, oldY, flake.X, flake.Y, desktopEdge,
-                    flake.Depth > 0.68f, 0, out hitX);
+                    flake.LandsOnWindows, 0, out hitX);
 
                 if (hit != null)
                 {
                     hit.Collect(hitX, scale);
                     Reset(flake, size, false);
                 }
-                else if (flake.Y > size.Height + 8)
+                else if (flake.Y > size.Height + flake.Radius * scale + 4f)
                     Reset(flake, size, false);
-                else if (flake.X > size.Width + 10)
-                    flake.X = -9;
-                else if (flake.X < -10)
-                    flake.X = size.Width + 9;
+                else if (flake.X > size.Width + 70f)
+                    flake.X -= size.Width + 130f;
+                else if (flake.X < -70f)
+                    flake.X += size.Width + 130f;
             }
             lastCursor = cursor;
         }
@@ -606,7 +773,7 @@ namespace Frostlight
             {
                 Snowbank bank = pair.Value;
                 bank.Melt(delta, scale);
-                bank.Paint(graphics, bankPath, snowFill, snowShadow);
+                bank.Paint(graphics, bankPath, snowShadow);
                 if (!bank.Active && bank.Peak < 0.18f)
                     emptyBanks.Add(pair.Key);
             }
@@ -631,10 +798,10 @@ namespace Frostlight
                 DrawSprite(g, tree, 0, 0, scale * 0.91f);
                 g.Restore(treePosition);
             }
-            DrawSprite(g, blueGift, start + 58 * scale, baseline - 1.5f * scale, scale * 0.54f);
-            DrawSprite(g, redGift, start + 41 * scale, baseline + 2.5f * scale, scale * 0.69f);
-            DrawSprite(g, snowman, end, baseline + (float)Math.Sin(time * 1.7f) * 0.65f, scale * 0.76f);
-            DrawSprite(g, blueGift, end - 36 * scale, baseline + 1.5f * scale, scale * 0.57f);
+            Festive.Props.DrawPresent(g, start + 60 * scale, baseline - 14 * scale, 0.85f * scale, 0.09f, 1, 1);
+            Festive.Props.DrawPresent(g, start + 40 * scale, baseline - 11 * scale, 0.96f * scale, -0.09f, 0, 1);
+            Festive.Props.DrawSnowman(g, end, baseline, 0.79f * scale);
+            Festive.Props.DrawPresent(g, end - 43 * scale, baseline - 12 * scale, 0.88f * scale, 0.06f, 2, 1);
         }
 
         private static void DrawVillageBase(Graphics g, Rectangle edge, float scale)
@@ -666,26 +833,58 @@ namespace Frostlight
 
         private void DrawFlakes(Graphics g, float scale)
         {
+            GraphicsState background = g.Save();
+            g.IntersectClip(snowVisibility);
             foreach (Flake flake in flakes)
             {
-                if (flake.Y < -8f)
-                    continue;
-                float size = scale * (1.15f + flake.Depth * 3.15f);
-                if (flake.Crystal)
-                {
-                    float crystalSize = size * 2.7f;
-                    g.DrawImage(crystal, flake.X - crystalSize / 2f, flake.Y - crystalSize / 2f,
-                        crystalSize, crystalSize);
-                    continue;
-                }
-                flakeBrush.Color = Color.FromArgb(107 + (int)(123 * flake.Depth), 238, 249, 255);
-                g.FillEllipse(flakeBrush, flake.X - size / 2f, flake.Y - size / 2f, size, size);
+                if (flake.Shape == FlakeShape.Far)
+                    DrawFlake(g, flake, scale);
             }
+            g.Restore(background);
+            foreach (Flake flake in flakes)
+            {
+                if (flake.Shape != FlakeShape.Far)
+                    DrawFlake(g, flake, scale);
+            }
+        }
+
+        private void DrawFlake(Graphics g, Flake flake, float scale)
+        {
+            float radius = flake.Radius * scale;
+            if (flake.Y < -radius)
+                return;
+            bool crystal = flake.Shape == FlakeShape.Crystal;
+            int spriteIndex = crystal
+                ? Math.Min(LargestCrystalRadius, Math.Max(4, (int)(radius + 0.5f)))
+                : (int)flake.Shape;
+            Bitmap sprite = flakeSprites[spriteIndex, flake.OpacityLevel];
+            if (sprite == null)
+            {
+                sprite = CreateFlakeSprite(flake.Shape, flake.OpacityLevel, spriteIndex);
+                flakeSprites[spriteIndex, flake.OpacityLevel] = sprite;
+            }
+
+            if (!crystal)
+            {
+                g.DrawImage(sprite, flake.X - radius, flake.Y - radius, radius * 2f, radius * 2f);
+                return;
+            }
+            float x = radius * (float)Math.Cos(flake.Rotation);
+            float y = radius * (float)Math.Sin(flake.Rotation);
+            crystalCorners[0] = new PointF(flake.X - x + y, flake.Y - y - x);
+            crystalCorners[1] = new PointF(flake.X + x + y, flake.Y + y - x);
+            crystalCorners[2] = new PointF(flake.X - x - y, flake.Y - y + x);
+            g.DrawImage(sprite, crystalCorners);
         }
 
         private float Next()
         {
             return (float)random.NextDouble();
+        }
+
+        private float RandomBetween(float min, float max)
+        {
+            return min + (max - min) * Next();
         }
 
         private static Bitmap DrawBitmap(int width, int height, Action<Graphics> draw)
@@ -699,48 +898,105 @@ namespace Frostlight
             return bitmap;
         }
 
-        private static Bitmap CreateCrystal()
+        private static Bitmap CreateFlakeSprite(FlakeShape shape, int opacityLevel, int radius)
         {
-            return DrawBitmap(24, 24, delegate(Graphics g)
+            float core, minOpacity, maxOpacity;
+            switch (shape)
             {
-                using (Pen spoke = new Pen(Color.FromArgb(213, 235, 249, 255), 1.65f))
+                case FlakeShape.Far: core = 0.15f; minOpacity = 0.45f; maxOpacity = 0.65f; break;
+                case FlakeShape.Mid: core = 0.28f; minOpacity = 0.65f; maxOpacity = 0.85f; break;
+                case FlakeShape.Near: core = 0.42f; minOpacity = 0.82f; maxOpacity = 0.97f; break;
+                case FlakeShape.Bokeh: core = 0.05f; minOpacity = 0.16f; maxOpacity = 0.30f; break;
+                default: core = 0.86f; minOpacity = 0.70f; maxOpacity = 0.92f; break;
+            }
+
+            // Bake Griswold's smoothstep and crystal distance shader into a small alpha sprite.
+            // Radius selects the crystal's antialiasing width in output pixels.
+            float opacity = minOpacity + (maxOpacity - minOpacity) * (opacityLevel + 0.5f) / FlakeOpacityLevels;
+            const int side = 32;
+            Bitmap image = new Bitmap(side, side, PixelFormat.Format32bppPArgb);
+            BitmapData data = image.LockBits(new Rectangle(0, 0, side, side), ImageLockMode.WriteOnly,
+                PixelFormat.Format32bppPArgb);
+            try
+            {
+                byte[] row = new byte[side * 4];
+                for (int y = 0; y < side; y++)
                 {
-                    spoke.StartCap = LineCap.Round;
-                    spoke.EndCap = LineCap.Round;
-                    for (int i = 0; i < 6; i++)
+                    float localY = (y + 0.5f) * (2f / side) - 1f;
+                    for (int x = 0; x < side; x++)
                     {
-                        float angle = (float)(i * Math.PI / 3.0);
-                        float x = (float)Math.Cos(angle);
-                        float y = (float)Math.Sin(angle);
-                        g.DrawLine(spoke, 12, 12, 12 + x * 10, 12 + y * 10);
-                        g.DrawLine(spoke, 12 + x * 6, 12 + y * 6, 12 + x * 8 - y * 3, 12 + y * 8 + x * 3);
-                        g.DrawLine(spoke, 12 + x * 6, 12 + y * 6, 12 + x * 8 + y * 3, 12 + y * 8 - x * 3);
+                        float localX = (x + 0.5f) * (2f / side) - 1f;
+                        float distance = (float)Math.Sqrt(localX * localX + localY * localY);
+                        float edge = ClampUnit((1f - distance) / (1f - core));
+                        float alpha = opacity * edge * edge * (3f - 2f * edge);
+                        if (shape == FlakeShape.Crystal && edge > 0f)
+                        {
+                            float sdf = CrystalDistance(localX, localY, distance);
+                            alpha *= ClampUnit((0.055f + 1f / radius - sdf) * radius * 0.75f);
+                        }
+                        int channel = x * 4;
+                        row[channel] = (byte)(255f * alpha + 0.5f);
+                        row[channel + 1] = (byte)((shape == FlakeShape.Far ? 244.8f : 255f) * alpha + 0.5f);
+                        row[channel + 2] = (byte)((shape == FlakeShape.Far ? 237.15f : 255f) * alpha + 0.5f);
+                        row[channel + 3] = row[channel];
                     }
+                    Marshal.Copy(row, 0, IntPtr.Add(data.Scan0, y * data.Stride), row.Length);
                 }
-            });
+            }
+            finally
+            {
+                image.UnlockBits(data);
+            }
+            return image;
+        }
+
+        private static float CrystalDistance(float x, float y, float radius)
+        {
+            const double sector = Math.PI / 3.0;
+            double angle = Math.Abs((Math.Abs(Math.Atan2(y, x)) + sector * 0.5) % sector - sector * 0.5);
+            float armX = radius * (float)Math.Cos(angle);
+            float armY = radius * (float)Math.Sin(angle);
+            float stem = DistanceToSegmentSquared(armX, armY, 0f, 0.92f, 0f);
+            float insideFork = DistanceToSegmentSquared(armX, armY, 0.42f, 0.20f, 0.20f);
+            float outsideFork = DistanceToSegmentSquared(armX, armY, 0.66f, 0.14f, 0.14f);
+            return (float)Math.Sqrt(Math.Min(stem, Math.Min(insideFork, outsideFork)));
+        }
+
+        private static float DistanceToSegmentSquared(float x, float y, float fromX, float dx, float dy)
+        {
+            x -= fromX;
+            float t = ClampUnit((x * dx + y * dy) / (dx * dx + dy * dy));
+            x -= dx * t;
+            y -= dy * t;
+            return x * x + y * y;
+        }
+
+        private static float ClampUnit(float value)
+        {
+            return Math.Max(0f, Math.Min(1f, value));
         }
 
         private static Bitmap CreateTree()
         {
             return DrawBitmap(112, 149, delegate(Graphics g)
             {
-                Ellipse(g, Color.FromArgb(85, 25, 54, 78), 7, 139, 98, 8);
+                Ellipse(g, Color.FromArgb(78, 49, 61, 91), 7, 139, 98, 8);
                 Fill(g, Color.FromArgb(99, 67, 64), 48, 116, 16, 24);
                 Fill(g, Color.FromArgb(167, 104, 79), 48, 118, 7, 19);
-                PaintBough(g, 56, 63, 49, 65, Color.FromArgb(12, 125, 92));
-                PaintBough(g, 56, 48, 40, 62, Color.FromArgb(13, 153, 101));
-                PaintBough(g, 56, 31, 31, 58, Color.FromArgb(35, 176, 116));
-                PaintBough(g, 56, 19, 21, 48, Color.FromArgb(54, 198, 133));
-                PaintOrnament(g, 31, 82, Color.FromArgb(255, 94, 119));
-                PaintOrnament(g, 62, 76, Color.FromArgb(255, 220, 96));
-                PaintOrnament(g, 44, 50, Color.FromArgb(255, 230, 124));
-                PaintOrnament(g, 71, 54, Color.FromArgb(146, 224, 255));
-                PaintOrnament(g, 40, 111, Color.FromArgb(255, 220, 96));
-                PaintOrnament(g, 77, 119, Color.FromArgb(255, 101, 135));
-                PaintOrnament(g, 60, 101, Color.FromArgb(151, 227, 255));
-                Ellipse(g, Color.FromArgb(92, 255, 199, 77), 40, 0, 32, 32);
-                Star(g, 56, 15, 13.5f, 5.8f, Color.FromArgb(255, 210, 72));
-                Star(g, 55, 13, 7.5f, 3.2f, Color.FromArgb(255, 248, 193));
+                PaintBough(g, 56, 63, 49, 65, Color.FromArgb(37, 102, 79));
+                PaintBough(g, 56, 48, 40, 62, Color.FromArgb(43, 115, 85));
+                PaintBough(g, 56, 31, 31, 58, Color.FromArgb(56, 132, 92));
+                PaintBough(g, 56, 19, 21, 48, Color.FromArgb(72, 146, 104));
+                PaintOrnament(g, 31, 82, Color.FromArgb(220, 92, 107));
+                PaintOrnament(g, 62, 76, Color.FromArgb(246, 199, 127));
+                PaintOrnament(g, 44, 50, Color.FromArgb(252, 221, 160));
+                PaintOrnament(g, 71, 54, Color.FromArgb(181, 217, 217));
+                PaintOrnament(g, 40, 111, Color.FromArgb(246, 199, 127));
+                PaintOrnament(g, 77, 119, Color.FromArgb(222, 101, 115));
+                PaintOrnament(g, 60, 101, Color.FromArgb(181, 217, 217));
+                Ellipse(g, Color.FromArgb(70, 255, 198, 113), 40, 0, 32, 32);
+                Star(g, 56, 15, 13.5f, 5.8f, Color.FromArgb(247, 200, 121));
+                Star(g, 55, 13, 7.5f, 3.2f, Color.FromArgb(255, 239, 202));
             });
         }
 
@@ -749,7 +1005,7 @@ namespace Frostlight
             int bottom = top + height;
             using (GraphicsPath path = new GraphicsPath())
             using (var branch = new LinearGradientBrush(new RectangleF(x - spread, top, spread * 2, height),
-                ControlShade(green, 1.25f), Color.FromArgb(11, 71, 68), 47))
+                ControlShade(green, 1.16f), Color.FromArgb(25, 66, 57), 47))
             using (var rim = new Pen(Color.FromArgb(132, 20, 75, 66), 1.2f))
             {
                 path.AddBezier(x, top, x - 10, bottom - 22, x - spread + 9, bottom - 8, x - spread, bottom - 7);
@@ -759,14 +1015,14 @@ namespace Frostlight
                 g.FillPath(branch, path);
                 g.DrawPath(rim, path);
             }
-            using (Pen garland = new Pen(Color.FromArgb(237, 255, 225, 130), 2.2f))
+            using (Pen garland = new Pen(Color.FromArgb(218, 252, 215, 157), 2.2f))
             {
                 garland.StartCap = LineCap.Round;
                 garland.EndCap = LineCap.Round;
                 g.DrawBezier(garland, x - spread * 0.76f, bottom - 8, x - 5, bottom + 1,
                     x + spread * 0.4f, bottom - 9, x + spread * 0.54f, bottom - 18);
             }
-            using (var highlight = new Pen(Color.FromArgb(125, 148, 255, 183), 1.45f))
+            using (var highlight = new Pen(Color.FromArgb(113, 160, 207, 173), 1.45f))
             {
                 highlight.StartCap = LineCap.Round;
                 highlight.EndCap = LineCap.Round;
@@ -780,107 +1036,6 @@ namespace Frostlight
             Ellipse(g, Color.FromArgb(48, color), x - 7, y - 7, 14, 14);
             Ellipse(g, color, x - 3.6f, y - 3.6f, 7.2f, 7.2f);
             Ellipse(g, Color.FromArgb(216, Color.White), x - 2, y - 2.5f, 2, 2);
-        }
-
-        private static Bitmap CreateSnowman()
-        {
-            return DrawBitmap(100, 125, delegate(Graphics g)
-            {
-                Ellipse(g, Color.FromArgb(85, 25, 54, 78), 10, 115, 80, 8);
-                using (Pen twig = new Pen(Color.FromArgb(126, 85, 69), 3f))
-                {
-                    twig.StartCap = LineCap.Round;
-                    twig.EndCap = LineCap.Round;
-                    g.DrawLines(twig, new[] { new Point(33, 87), new Point(14, 70), new Point(9, 57) });
-                    g.DrawLine(twig, 14, 70, 6, 68);
-                    g.DrawLines(twig, new[] { new Point(70, 86), new Point(86, 67), new Point(90, 56) });
-                    g.DrawLine(twig, 86, 67, 96, 63);
-                }
-                ShadeSphere(g, new RectangleF(20, 64, 64, 54));
-                ShadeSphere(g, new RectangleF(26, 32, 51, 48));
-                Ellipse(g, Color.FromArgb(30, 55, 76), 40, 52, 4, 5);
-                Ellipse(g, Color.FromArgb(30, 55, 76), 59, 51, 4, 5);
-                Ellipse(g, Color.FromArgb(151, 244, 130, 152), 33, 61, 8, 4);
-                Ellipse(g, Color.FromArgb(151, 244, 130, 152), 62, 59, 8, 4);
-                Polygon(g, Color.FromArgb(245, 151, 64), new PointF(49, 57), new PointF(72, 57), new PointF(50, 63));
-                using (Pen smile = new Pen(Color.FromArgb(60, 82, 98), 1.7f))
-                    g.DrawArc(smile, 43, 60, 18, 10, 28, 125);
-                Polygon(g, Color.FromArgb(211, 44, 89), new PointF(55, 73), new PointF(65, 75),
-                    new PointF(74, 99), new PointF(67, 97), new PointF(61, 102));
-                using (Pen wrap = new Pen(Color.FromArgb(249, 73, 114), 7))
-                {
-                    wrap.StartCap = LineCap.Round;
-                    wrap.EndCap = LineCap.Round;
-                    g.DrawBezier(wrap, 33, 71, 39, 81, 59, 83, 72, 69);
-                }
-                Ellipse(g, Color.FromArgb(89, 109, 127), 50, 92, 4, 4);
-                Ellipse(g, Color.FromArgb(89, 109, 127), 51, 102, 4, 4);
-                using (GraphicsPath cap = new GraphicsPath())
-                using (SolidBrush wool = new SolidBrush(Color.FromArgb(61, 109, 204)))
-                {
-                    cap.AddBezier(29, 43, 26, 13, 52, 11, 61, 17);
-                    cap.AddBezier(61, 17, 75, 24, 78, 27, 76, 39);
-                    cap.CloseFigure();
-                    g.FillPath(wool, cap);
-                }
-                using (Pen brim = new Pen(Color.FromArgb(129, 204, 255), 8f))
-                {
-                    brim.StartCap = LineCap.Round;
-                    brim.EndCap = LineCap.Round;
-                    g.DrawLine(brim, 28, 43, 77, 35);
-                }
-                Ellipse(g, Color.FromArgb(209, 243, 247), 46, 7, 15, 15);
-                Ellipse(g, Color.FromArgb(235, 255, 255, 255), 48, 7, 8, 7);
-            });
-        }
-
-        private static void ShadeSphere(Graphics g, RectangleF shape)
-        {
-            using (var outline = new GraphicsPath())
-            {
-                outline.AddEllipse(shape);
-                using (var brush = new PathGradientBrush(outline))
-                {
-                    brush.CenterPoint = new PointF(shape.Left + shape.Width * 0.34f,
-                        shape.Top + shape.Height * 0.28f);
-                    brush.InterpolationColors = new ColorBlend {
-                        Colors = new[] { Color.FromArgb(131, 171, 216), Color.FromArgb(219, 240, 255),
-                            Color.FromArgb(255, 253, 239) },
-                        Positions = new[] { 0f, 0.48f, 1f }
-                    };
-                    g.FillPath(brush, outline);
-                }
-                Ellipse(g, Color.FromArgb(155, 255, 255, 247), shape.Left + shape.Width * 0.19f,
-                    shape.Top + shape.Height * 0.14f, shape.Width * 0.22f, shape.Height * 0.12f);
-            }
-        }
-
-        private static Bitmap CreateGift(Color box, Color ribbon)
-        {
-            return DrawBitmap(55, 49, delegate(Graphics g)
-            {
-                Ellipse(g, Color.FromArgb(94, 28, 44, 98), 6, 43, 44, 5);
-                using (var face = new LinearGradientBrush(new Rectangle(7, 18, 42, 26),
-                    ControlShade(box, 1.18f), ControlShade(box, 0.81f), 52))
-                    g.FillRectangle(face, 9, 19, 31, 24);
-                Polygon(g, ControlShade(box, 0.73f), new PointF(40, 19), new PointF(48, 16),
-                    new PointF(48, 37), new PointF(40, 43));
-                Polygon(g, ControlShade(box, 1.24f), new PointF(6, 17), new PointF(16, 10),
-                    new PointF(49, 10), new PointF(41, 17));
-                Fill(g, ControlShade(box, 1.08f), 6, 17, 35, 6);
-                Polygon(g, ControlShade(box, 0.88f), new PointF(41, 17), new PointF(49, 10),
-                    new PointF(49, 16), new PointF(41, 23));
-                Fill(g, ribbon, 21, 17, 6, 26);
-                Polygon(g, ControlShade(ribbon, 1.16f), new PointF(21, 17), new PointF(29, 10),
-                    new PointF(35, 10), new PointF(27, 17));
-                using (Pen bow = new Pen(ribbon, 2.7f))
-                {
-                    bow.StartCap = LineCap.Round;
-                    bow.EndCap = LineCap.Round;
-                    g.DrawBezier(bow, 26, 16, 6, 14, 14, -5, 26, 16);
-                    g.DrawBezier(bow, 26, 16, 38, -4, 47, 13, 26, 16);
-                }
-            });
         }
 
         private static Color ControlShade(Color color, float factor)
@@ -922,18 +1077,21 @@ namespace Frostlight
         public void Dispose()
         {
             visitors.Dispose();
+            squirrel.Dispose();
+            sled.Dispose();
+            edgeFrost.Dispose();
+            sky.Dispose();
+            snowVisibility.Dispose();
             Festive.Dispose();
             if (taskbarFrostTransform != null)
                 taskbarFrostTransform.Dispose();
             bankPath.Dispose();
             snowFill.Dispose();
             snowShadow.Dispose();
-            flakeBrush.Dispose();
-            crystal.Dispose();
+            foreach (Bitmap sprite in flakeSprites)
+                if (sprite != null)
+                    sprite.Dispose();
             tree.Dispose();
-            snowman.Dispose();
-            redGift.Dispose();
-            blueGift.Dispose();
         }
     }
 }
