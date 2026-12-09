@@ -17,7 +17,6 @@ namespace Frostlight
         private readonly Rectangle bounds;
         private readonly SnowScene scene = new SnowScene();
         private readonly SnowPlay play;
-        private readonly WallpaperSnow wallpaper = new WallpaperSnow();
         private IntPtr memoryDc;
         private IntPtr dib;
         private IntPtr previousDib;
@@ -89,14 +88,13 @@ namespace Frostlight
         }
 
         internal void Render(Point screenCursor, float elapsedSeconds, int density, bool decorations,
-            FestiveOptions options, int photoIndex, DateTime localTime)
+            FestiveOptions options, DateTime localTime)
         {
             var cursor = new Point(-1, -1);
             if (bounds.Contains(screenCursor))
                 cursor = new Point(screenCursor.X - bounds.X, screenCursor.Y - bounds.Y);
 
             graphics.Clear(Color.Transparent);
-            wallpaper.Render(graphics, bounds.Size, workArea, occlusions, photoIndex, elapsedSeconds);
             scene.Render(graphics, bounds.Size, ledges, workArea, cursor, elapsedSeconds, density, decorations, options, localTime);
             play.Render(graphics, elapsedSeconds);
             graphics.Flush(FlushIntention.Sync);
@@ -245,7 +243,6 @@ namespace Frostlight
             if (Handle != IntPtr.Zero)
                 DestroyHandle();
             play.Dispose();
-            wallpaper.Dispose();
             scene.Dispose();
             if (graphics != null)
             {

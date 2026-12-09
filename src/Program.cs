@@ -11,8 +11,8 @@ using System.Windows.Forms;
 
 [assembly: AssemblyTitle("Frostlight Desktop")]
 [assembly: AssemblyDescription("Desktop snowfall and winter decorations for Windows")]
-[assembly: AssemblyVersion("1.2.1.0")]
-[assembly: AssemblyFileVersion("1.2.1.0")]
+[assembly: AssemblyVersion("1.2.2.0")]
+[assembly: AssemblyFileVersion("1.2.2.0")]
 
 namespace Frostlight
 {
@@ -81,20 +81,17 @@ namespace Frostlight
         private readonly ToolStripMenuItem pauseItem;
         private readonly ToolStripMenuItem decorationsItem;
         private readonly ToolStripMenuItem playItem;
-        private readonly WallpaperGallery wallpapers;
         private readonly FestiveOptions festive = new FestiveOptions();
         private readonly ToolStripMenuItem[] densities = new ToolStripMenuItem[3];
         private readonly string settingsPath;
         private readonly bool chinese = CultureInfo.CurrentUICulture.TwoLetterISOLanguageName == "zh";
         private bool paused;
         private bool decorations = true;
-        private bool wallpaperDepth = true;
-        private bool galleryOpen;
         private int density = 3;
         private long previousFrame;
         private long desktopRefresh;
         private long fullscreenRefresh;
-        private long wallpaperRefresh;
+        private long powerRefresh;
         private Overlay playingLayer;
         private bool disposed;
 
@@ -109,7 +106,6 @@ namespace Frostlight
             using (Process process = Process.GetCurrentProcess())
                 processId = process.Id;
             ReadSettings();
-            wallpapers = new WallpaperGallery(chinese);
             pauseItem = new ToolStripMenuItem(T("暂停飘雪", "Pause snowfall"), null,
                 delegate { SetPaused(!paused); });
             var densityMenu = new ToolStripMenuItem(T("雪量", "Snowfall"));
@@ -177,12 +173,6 @@ namespace Frostlight
             AddSurprise(moreSurprises.DropDownItems, T("高速雪橇（三趟）", "Greased sled (three passes)"), WinterSurprise.Sled);
             effects.DropDownItems.Add(moreSurprises);
             menu.Items.Add(effects);
-            var backgrounds = new ToolStripMenuItem(T("雪景壁纸", "Snow wallpapers"));
-            backgrounds.DropDownItems.Add(new ToolStripMenuItem(T("预览、更换或恢复壁纸…", "Preview, apply or restore…"), null,
-                delegate { ShowWallpapers(); }));
-            backgrounds.DropDownItems.Add(EffectToggle(T("壁纸景深飘雪", "Snow inside the wallpaper"), wallpaperDepth,
-                delegate(bool value) { wallpaperDepth = value; wallpaperRefresh = 0; }));
-            menu.Items.Add(backgrounds);
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(new ToolStripMenuItem(T("退出", "Exit"), null, delegate { ExitThread(); }));
             UpdateMenu();
@@ -199,22 +189,6 @@ namespace Frostlight
         }
 
         private string T(string zh, string en) { return chinese ? zh : en; }
-
-        private void ShowWallpapers()
-        {
-            galleryOpen = true;
-            try
-            {
-                foreach (Display display in displays.Values)
-                    display.Layer.Hide();
-                wallpapers.ShowDialog();
-            }
-            finally
-            {
-                galleryOpen = false;
-                wallpaperRefresh = 0;
-            }
-        }
 
         private ToolStripMenuItem EffectToggle(string title, bool initial, Action<bool> update)
         {
@@ -372,8 +346,6 @@ namespace Frostlight
 
         private void RenderFrame(object sender, EventArgs args)
         {
-            if (galleryOpen)
-                return;
             long now = clock.ElapsedMilliseconds;
             float elapsed = Math.Min(0.08f, (now - previousFrame) / 1000f);
             previousFrame = now;
@@ -388,13 +360,12 @@ namespace Frostlight
                     display.Fullscreen = DesktopWindows.IsFullscreen(display.Bounds, processId);
                 fullscreenRefresh = now + 160;
             }
-            if (now >= wallpaperRefresh)
+            if (now >= powerRefresh)
             {
                 int interval = SystemInformation.PowerStatus.PowerLineStatus == PowerLineStatus.Offline
                     ? BatteryFrameInterval : AcFrameInterval;
                 if (timer.Interval != interval) timer.Interval = interval;
-                if (wallpaperDepth) wallpapers.Refresh();
-                wallpaperRefresh = now + 2200;
+                powerRefresh = now + 2200;
             }
 
             Point cursor = Cursor.Position;
@@ -409,8 +380,7 @@ namespace Frostlight
 
                 try
                 {
-                    int photoIndex = wallpaperDepth ? wallpapers.PhotoIndexFor(display.Bounds) : -1;
-                    display.Layer.Render(cursor, elapsed, density, decorations, festive, photoIndex, localTime);
+                    display.Layer.Render(cursor, elapsed, density, decorations, festive, localTime);
                 }
                 catch (Win32Exception)
                 {
@@ -477,7 +447,7 @@ namespace Frostlight
                 festive.Pet = ReadFlag(lines, 3, festive.Pet);
                 festive.Surprises = ReadFlag(lines, 4, festive.Surprises);
                 festive.AutoPlow = ReadFlag(lines, 5, festive.AutoPlow);
-                wallpaperDepth = ReadFlag(lines, 6, wallpaperDepth);
+                // Slot 6 was the wallpaper-depth setting. Keep following positions compatible.
                 festive.WarmLights = ReadFlag(lines, 7, festive.WarmLights);
                 festive.Characters = ReadFlag(lines, 8, festive.Characters);
                 festive.BehindWindows = ReadFlag(lines, 9, festive.BehindWindows);
@@ -503,7 +473,7 @@ namespace Frostlight
                 File.WriteAllLines(temporary, new string[] {
                     density.ToString(CultureInfo.InvariantCulture), decorations.ToString(),
                     festive.Lights.ToString(), festive.Pet.ToString(), festive.Surprises.ToString(),
-                    festive.AutoPlow.ToString(), wallpaperDepth.ToString(), festive.WarmLights.ToString(),
+                    festive.AutoPlow.ToString(), bool.FalseString, festive.WarmLights.ToString(),
                     festive.Characters.ToString(), festive.BehindWindows.ToString(),
                     festive.LightLeft.ToString(), festive.LightRight.ToString()
                 });
@@ -523,7 +493,6 @@ namespace Frostlight
                 disposed = true;
                 timer.Dispose();
                 if (playingLayer != null) playingLayer.EndPlay();
-                wallpapers.Dispose();
                 tray.Visible = false;
                 tray.Dispose();
                 menu.Dispose();

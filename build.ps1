@@ -23,8 +23,4 @@ $sourceFiles = @(Get-ChildItem -LiteralPath $sourceDirectory -Filter '*.cs' -Fil
 if ($LASTEXITCODE -ne 0) {
     throw "Build failed (exit $LASTEXITCODE)."
 }
-$wallpapers = Join-Path $PSScriptRoot 'assets\wallpapers'
-$wallpaperDestination = Join-Path $destination 'assets\wallpapers'
-$null = New-Item -ItemType Directory -Force -Path $wallpaperDestination
-Get-ChildItem -LiteralPath $wallpapers -File | Copy-Item -Destination $wallpaperDestination -Force
 Write-Output $executable
